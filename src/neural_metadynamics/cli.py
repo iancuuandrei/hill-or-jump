@@ -1,10 +1,10 @@
-"""Command-line interface for Neural Metadynamics (`nmd` and specialized sub-entrypoints)."""
+"""Command-line interface (`nmd` / `hoj`) for Neural Metadynamics (Hill-or-Jump)."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import sys
+import platform
 import time
 from pathlib import Path
 from typing import Any
@@ -12,194 +12,177 @@ from typing import Any
 import numpy as np
 import torch
 
-from neural_metadynamics import __version__
-from neural_metadynamics.data import TRAIN_FAMILIES, build_eqm_dataset, generate_scene_panel
-from neural_metadynamics.envs import make_geometric_twins_fixture
-from neural_metadynamics.eval import run_crucial_cloning_trial
-from neural_metadynamics.inference import (
-    InstrumentedEnergyOracle,
-    OracleBudgetCounter,
-    SolverArm,
-    SolverConfig,
-    run_solver,
+from neural_metadynamics.data.generate import (
+    ALL_2D_FAMILIES,
+    OOD_FAMILIES,
+    TRAIN_FAMILIES,
+    build_eqm_dataset,
+    generate_scene_panel,
+)
+from neural_metadynamics.data.shards import (
+    download_hf_dataset_shards,
+    save_dataset_shard,
+    upload_hf_dataset_shards,
+)
+from neural_metadynamics.envs.ogbench_pointmaze import (
+    PointMazeSize,
+    build_pointmaze_spec,
+    is_ogbench_installed,
+    sample_pointmaze_problems,
+    verify_pointmaze_paths_exact,
 )
 from neural_metadynamics.inference.evolution import evolve_plasticity_cmaes
-from neural_metadynamics.model import AnalyticControlEnergy, EnergyTransformer
-from neural_metadynamics.native import focused_sat_solve, is_native_available
-from neural_metadynamics.training import TrainEnergyConfig, train_energy_transformer
+from neural_metadynamics.inference.gp_plasticity import evolve_symbolic_plasticity
+from neural_metadynamics.model.analytic_energy import AnalyticControlEnergy
+from neural_metadynamics.native import focused_sat_solve, is_native_available, load_native_lib
+from neural_metadynamics.pipeline import run_config_pipeline
 
 
-def _cmd_doctor() -> int:
+def _resolve_device(requested: str) -> torch.device:
+    if requested == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(requested)
+
+
+def cmd_doctor(_: argparse.Namespace) -> int:
+    lib = load_native_lib(required=False)
     info = {
-        "version": __version__,
-        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "python": platform.python_version(),
         "torch": torch.__version__,
         "cuda_available": torch.cuda.is_available(),
         "cuda_device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
         "native_cpp20_available": is_native_available(),
+        "native_abi_version": hex(int(lib.nmd_abi_version())) if lib is not None else None,
+        "ogbench_installed": is_ogbench_installed(),
     }
     print(json.dumps(info, indent=2))
     return 0
 
 
-def _cmd_smoke(args: argparse.Namespace) -> int:
-    t0 = time.perf_counter()
-    dev = torch.device("cuda" if (torch.cuda.is_available() and not args.cpu) else "cpu")
+def cmd_generate_data(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    train_scenes = generate_scene_panel(
-        TRAIN_FAMILIES, args.scenes_per_family, split="train", seed=args.seed, group_id_offset=0
+    t0 = time.perf_counter()
+    tr_sc = generate_scene_panel(
+        TRAIN_FAMILIES, args.train_per_family, split="train", seed=args.seed, ood=False, group_id_offset=0
     )
-    val_scenes = generate_scene_panel(
-        TRAIN_FAMILIES, max(2, args.scenes_per_family // 2), split="val", seed=args.seed + 100, group_id_offset=1000
+    va_sc = generate_scene_panel(
+        TRAIN_FAMILIES, args.val_per_family, split="val", seed=args.seed + 1000, ood=False, group_id_offset=1_000_000
     )
-    test_scenes = generate_scene_panel(
-        ("u_trap_rotated", "nested_s_corridor", "narrow_passage", "deceptive_corridor"),
-        args.test_per_family,
-        split="test",
-        seed=args.seed + 200,
-        ood=True,
-        group_id_offset=2000,
+    tr_ds = build_eqm_dataset(
+        tr_sc, k_waypoints=args.waypoints, max_experts=args.experts, num_negatives=args.negatives, seed=args.seed
     )
-    twin_a, twin_b = make_geometric_twins_fixture(scene_group_id=3000, split="ood_family")
-    test_scenes.extend([twin_a, twin_b])
-
-    train_ds = build_eqm_dataset(train_scenes, k_waypoints=8, max_experts=2, seed=args.seed)
-    val_ds = build_eqm_dataset(val_scenes, k_waypoints=8, max_experts=1, seed=args.seed + 1)
-
-    print(
-        f"[smoke] RRT-Connect built {train_ds.accepted_scenes}/{train_ds.attempted_scenes} train scenes "
-        f"({train_ds.clean_z.shape[0]} experts); training EqM on {dev} for {args.train_steps} steps...",
-        file=sys.stderr,
-        flush=True,
+    va_ds = build_eqm_dataset(
+        va_sc, k_waypoints=args.waypoints, max_experts=2, num_negatives=args.negatives, seed=args.seed + 1000
     )
-    model = EnergyTransformer(width=48, layers=2, heads=4, attention_mode="global")
-    tr_res = train_energy_transformer(
-        model,
-        train_ds,
-        val_ds,
-        cfg=TrainEnergyConfig(steps=args.train_steps, batch_size=16, seed=args.seed),
-        device=dev,
-    )
-    print(
-        f"[smoke] EqM trained ({time.perf_counter() - t0:.1f}s), final val loss={tr_res.final_val_loss:.4f}; "
-        f"evaluating {len(test_scenes)} OOD test scenes across 9 arms on {dev if args.eval_cuda else 'cpu'}...",
-        file=sys.stderr,
-        flush=True,
-    )
-    ema = tr_res.ema_model.eval()
-    # Batch-1 sequential inference avoids WDDM GPU sync & OpenMP spin-wait thrashing
-    eval_dev = dev if args.eval_cuda else torch.device("cpu")
-    if eval_dev.type == "cpu":
-        torch.set_num_threads(1)
-    ema_eval = ema.to(eval_dev).eval()
-
-    # Evaluate all primary arms (including EMS-NAG!) on analytic + learned energy at matched work budget
-    arms: tuple[SolverArm, ...] = (
-        "ems_gd",
-        "ems_nag",
-        "ems_ula",
-        "ems_restarts",
-        "shape_hamiltonian",
-        "probe_and_jump",
-        "isotropic_metadynamics",
-        "explicit_tabu",
-        "neural_metadynamics",
-    )
-    analytic = AnalyticControlEnergy(compact_support_radius=0.32).to(eval_dev).eval()
-    results_summary: dict[str, Any] = {
-        "train_device": str(dev),
-        "eval_device": str(eval_dev),
-        "device": str(dev),
-        "native_cpp20": is_native_available(),
-        "train_accepted_scenes": train_ds.accepted_scenes,
-        "train_attempted_scenes": train_ds.attempted_scenes,
-        "final_val_eqm_loss": tr_res.final_val_loss,
-        "learned_eqm_arms": {},
-        "analytic_arms": {},
+    save_dataset_shard(tr_ds, out_dir, split_name="train", metadata={"seed": args.seed})
+    save_dataset_shard(va_ds, out_dir, split_name="val", metadata={"seed": args.seed + 1000})
+    elapsed = time.perf_counter() - t0
+    summary: dict[str, Any] = {
+        "train_examples": int(tr_ds.clean_z.shape[0]),
+        "val_examples": int(va_ds.clean_z.shape[0]),
+        "verified_neg_rate": float(tr_ds.neg_valid_mask.mean()),
+        "elapsed_s": elapsed,
+        "out_dir": str(out_dir),
     }
-
-    for label, energy_mod in (("learned_eqm_arms", ema_eval), ("analytic_arms", analytic)):
-        arm_stats: dict[str, dict[str, float]] = {}
-        for arm in arms:
-            solved_cnt = 0
-            work_vals: list[float] = []
-            for idx, sc in enumerate(test_scenes):
-                obs = torch.tensor(sc.to_canonical_obstacles(), dtype=torch.float32, device=eval_dev).unsqueeze(0)
-                mask = torch.ones((1, sc.obstacles.shape[0]), dtype=torch.bool, device=eval_dev)
-                budget = OracleBudgetCounter(max_work=args.work_budget)
-                oracle = InstrumentedEnergyOracle(energy_mod, obs, mask, budget)
-                z0 = torch.zeros((1, 8, 2), dtype=torch.float32, device=eval_dev)
-                res = run_solver(
-                    arm, sc, oracle, z0, cfg=SolverConfig(), seed=args.seed + idx * 13, max_steps=140
-                )
-                solved_cnt += int(res.solved)
-                work_vals.append(res.first_solution_work if res.first_solution_work is not None else args.work_budget)
-            arm_stats[arm] = {
-                "solve_rate": solved_cnt / float(len(test_scenes)),
-                "rmst_work": float(np.mean(work_vals)),
-            }
-        results_summary[label] = arm_stats
-
-    # Run Crucial Cloning Test on nested_s_corridor scenes using analytic energy
-    nested_scenes = [sc for sc in test_scenes if sc.family == "nested_s_corridor"]
-    clone_trials = [
-        run_crucial_cloning_trial(sc, analytic, total_work=args.work_budget, seed=args.seed + i, device=eval_dev)
-        for i, sc in enumerate(nested_scenes)
-    ]
-    crossed = [t for t in clone_trials if t.reached_crossing]
-    clone_summary: dict[str, Any] = {
-        "total_trials": len(clone_trials),
-        "reached_crossing": len(crossed),
-        "branch_solve_rates": {},
-        "branch_return_rates": {},
-    }
-    if crossed:
-        for b in ("keep", "erase", "sham", "tabu"):
-            clone_summary["branch_solve_rates"][b] = float(
-                np.mean([int(t.branches[b].solved) for t in crossed])  # type: ignore[index]
-            )
-            clone_summary["branch_return_rates"][b] = float(
-                np.mean([int(t.branches[b].returned_to_origin_basin) for t in crossed])  # type: ignore[index]
-            )
-    results_summary["crucial_cloning_nested"] = clone_summary
-    results_summary["elapsed_s"] = round(time.perf_counter() - t0, 2)
-
-    out_path = out_dir / "smoke_summary.json"
-    out_path.write_text(json.dumps(results_summary, indent=2), encoding="utf-8")
-    print(json.dumps(results_summary, indent=2))
+    if args.hf_repo:
+        summary["hf_commit_url"] = upload_hf_dataset_shards(out_dir, args.hf_repo)
+    print(json.dumps(summary, indent=2))
     return 0
 
 
-def _cmd_sat(args: argparse.Namespace) -> int:
+def cmd_download_hf(args: argparse.Namespace) -> int:
+    path = download_hf_dataset_shards(args.hf_repo, Path(args.out_dir), revision=args.revision)
+    print(json.dumps({"downloaded_to": str(path), "repo_id": args.hf_repo}, indent=2))
+    return 0
+
+
+def cmd_pipeline(args: argparse.Namespace) -> int:
+    summary = run_config_pipeline(
+        Path(args.config),
+        Path(args.out_dir),
+        device_override=None if args.device == "auto" else args.device,
+        resume=not args.fresh,
+        run_ogbench=not args.skip_ogbench,
+        run_evolution=args.with_evolution,
+    )
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def cmd_smoke(args: argparse.Namespace) -> int:
+    repo_root = Path(__file__).resolve().parents[2]
+    cfg_path = Path(args.config) if args.config else (repo_root / "configs" / "smoke.yaml")
+    summary = run_config_pipeline(
+        cfg_path,
+        Path(args.out_dir),
+        device_override=None if args.device == "auto" else args.device,
+        resume=False,
+        run_ogbench=True,
+        run_evolution=False,
+    )
+    # Also write smoke_summary.json alias for figure generator convenience
+    out_file = Path(args.out_dir) / "smoke_summary.json"
+    out_file.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"Smoke pipeline complete -> {out_file}")
+    return 0
+
+
+def cmd_ogbench(args: argparse.Namespace) -> int:
+    sizes: tuple[PointMazeSize, ...] = ("medium", "large", "giant") if args.size == "all" else (args.size,)
+    report: dict[str, Any] = {"ogbench_installed": is_ogbench_installed(), "mazes": {}}
+    for sz in sizes:
+        spec = build_pointmaze_spec(sz, task_kind=args.task)
+        probs = sample_pointmaze_problems(spec, args.count, seed=args.seed)
+        ok_cnt = 0
+        clears = []
+        for _, _, p_astar in probs:
+            st, mc = verify_pointmaze_paths_exact(spec, p_astar[None, :, :])
+            ok_cnt += int(st[0] == 1)
+            clears.append(float(mc[0]))
+        report["mazes"][sz] = {
+            "env_id": spec.env_id,
+            "wall_boxes": int(spec.wall_boxes.shape[0]),
+            "problems": len(probs),
+            "astar_box_verified_rate": ok_cnt / float(max(1, len(probs))),
+            "astar_mean_clearance": float(np.mean(clears)) if clears else 0.0,
+        }
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def cmd_sat_benchmark(args: argparse.Namespace) -> int:
     rng = np.random.default_rng(args.seed)
-    n, m = args.variables, int(round(4.26 * args.variables))
-    solved_fixed, solved_evolved = 0, 0
-    for idx in range(args.formulas):
-        # Planted 3-SAT for fast diagnostic check
-        truth = rng.integers(0, 2, size=n + 1)
-        clauses = np.zeros((m, 3), dtype=np.int32)
-        for c in range(m):
-            vs = rng.choice(np.arange(1, n + 1), size=3, replace=False)
-            signs = rng.choice([-1, 1], size=3)
-            if not any((truth[v] == (1 if s > 0 else 0)) for v, s in zip(vs, signs, strict=True)):
-                pick = int(rng.integers(0, 3))
-                signs[pick] = 1 if truth[vs[pick]] == 1 else -1
-            clauses[c] = vs * signs
-        _, _, _, ok0 = focused_sat_solve(clauses, n, flip_limit=args.flips, seed=args.seed + idx, policy=0)
-        _, _, _, ok1 = focused_sat_solve(clauses, n, flip_limit=args.flips, seed=args.seed + idx, policy=1)
+    n_vars = args.variables
+    n_clauses = int(round(4.26 * n_vars))
+    solved_fixed = 0
+    solved_evolved = 0
+    t0 = time.perf_counter()
+    for i in range(args.formulas):
+        truth = rng.integers(0, 2, size=n_vars + 1)
+        clauses = np.zeros((n_clauses, 3), dtype=np.int32)
+        for c in range(n_clauses):
+            vs = rng.choice(np.arange(1, n_vars + 1), size=3, replace=False)
+            lits = np.array([int(v if rng.random() < 0.5 else -v) for v in vs], dtype=np.int32)
+            if not any(truth[abs(int(lit))] == (1 if lit > 0 else 0) for lit in lits):
+                k = int(rng.integers(0, 3))
+                lits[k] = -lits[k]
+            clauses[c] = lits
+        _, _, _, ok0 = focused_sat_solve(clauses, n_vars, flip_limit=args.flips, seed=100 + i, policy=0)
+        _, _, _, ok1 = focused_sat_solve(clauses, n_vars, flip_limit=args.flips, seed=100 + i, policy=1)
         solved_fixed += int(ok0)
         solved_evolved += int(ok1)
+    dt = time.perf_counter() - t0
     print(
         json.dumps(
             {
-                "variables": n,
-                "clauses": m,
+                "variables": n_vars,
+                "clauses": n_clauses,
                 "formulas": args.formulas,
+                "flip_limit": args.flips,
                 "fixed_solve_rate": solved_fixed / float(args.formulas),
                 "evolved_solve_rate": solved_evolved / float(args.formulas),
-                "native_cpp20": is_native_available(),
+                "elapsed_s": dt,
             },
             indent=2,
         )
@@ -207,108 +190,135 @@ def _cmd_sat(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_evolve(args: argparse.Namespace) -> int:
-    dev = torch.device("cuda" if (torch.cuda.is_available() and not args.cpu) else "cpu")
-    val_scenes = generate_scene_panel(
-        ("u_trap_rotated", "nested_s_corridor", "narrow_passage", "deceptive_corridor"),
-        args.scenes_per_family,
-        split="val",
-        seed=args.seed,
-        ood=True,
+def cmd_evolve(args: argparse.Namespace) -> int:
+    dev = _resolve_device(args.device)
+    evo_scenes = generate_scene_panel(
+        OOD_FAMILIES[:2], args.scenes_per_family, split="evo_train", seed=args.seed, ood=True
     )
-    energy = AnalyticControlEnergy().to(dev).eval()
-    res = evolve_plasticity_cmaes(
-        energy,
-        val_scenes,
-        max_work=args.work_budget,
-        population=args.population,
-        generations=args.generations,
-        seed=args.seed,
-        device=dev,
-    )
-    print(
-        json.dumps(
-            {
-                "best_solve_rate": res.best_solve_rate,
-                "best_fitness": res.best_fitness,
-                "evaluations": res.evaluations,
-                "best_vector": res.best_vector,
-            },
-            indent=2,
+    model = AnalyticControlEnergy(compact_support_radius=0.18, robot_radius=0.025).to(dev)
+    if args.mode == "gp":
+        gp_res = evolve_symbolic_plasticity(
+            model,
+            evo_scenes,
+            max_work=args.work_budget,
+            population=args.population,
+            generations=args.generations,
+            seed=args.seed,
+            device=dev,
         )
-    )
+        print(
+            json.dumps(
+                {
+                    "mode": "gp",
+                    "best_solve_rate": gp_res.best_solve_rate,
+                    "best_mean_work": gp_res.best_mean_work,
+                    "evaluations": gp_res.evaluations,
+                    "formula": gp_res.best_rule.pretty_print(),
+                },
+                indent=2,
+            )
+        )
+    else:
+        res = evolve_plasticity_cmaes(
+            model,
+            evo_scenes,
+            max_work=args.work_budget,
+            population=args.population,
+            generations=args.generations,
+            seed=args.seed,
+            device=dev,
+        )
+        print(
+            json.dumps(
+                {
+                    "mode": "cma_es_linear_10_6",
+                    "mean_solve_rate": res.mean_solve_rate,
+                    "best_solve_rate": res.best_solve_rate,
+                    "evaluations": res.evaluations,
+                    "history": res.history,
+                },
+                indent=2,
+            )
+        )
     return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="nmd", description="Hill-or-Jump / Neural Metadynamics research CLI")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("doctor", help="Inspect hardware, CUDA, C++20 native core, and OGBench availability")
+
+    sp_gen = sub.add_parser("generate-data", help="Generate SHA-256 dataset shards with C++20 RRT-Connect")
+    sp_gen.add_argument("--out-dir", default="results/shards")
+    sp_gen.add_argument("--train-per-family", type=int, default=256)
+    sp_gen.add_argument("--val-per-family", type=int, default=64)
+    sp_gen.add_argument("--waypoints", type=int, default=8)
+    sp_gen.add_argument("--experts", type=int, default=2)
+    sp_gen.add_argument("--negatives", type=int, default=4)
+    sp_gen.add_argument("--seed", type=int, default=1702)
+    sp_gen.add_argument("--hf-repo", default=None, help="Optional HF dataset repo_id to upload shards")
+
+    sp_dl = sub.add_parser("download-hf", help="Download pre-generated dataset shards from Hugging Face Hub")
+    sp_dl.add_argument("--hf-repo", required=True)
+    sp_dl.add_argument("--out-dir", default="results/shards")
+    sp_dl.add_argument("--revision", default=None)
+
+    sp_pipe = sub.add_parser("pipeline", help="Run full resumable YAML-configured experiment pipeline")
+    sp_pipe.add_argument("--config", required=True, help="Path to configs/{smoke,dev,paper}.yaml")
+    sp_pipe.add_argument("--out-dir", default="results/run")
+    sp_pipe.add_argument("--device", default="auto")
+    sp_pipe.add_argument("--fresh", action="store_true")
+    sp_pipe.add_argument("--skip-ogbench", action="store_true")
+    sp_pipe.add_argument("--with-evolution", action="store_true")
+
+    sp_smoke = sub.add_parser("smoke", help="Run fast end-to-end verification pipeline (configs/smoke.yaml)")
+    sp_smoke.add_argument("--config", default=None)
+    sp_smoke.add_argument("--out-dir", default="results")
+    sp_smoke.add_argument("--device", default="auto")
+
+    sp_og = sub.add_parser("ogbench", help="Run external OGBench PointMaze exact-box & A* ceiling diagnostics")
+    sp_og.add_argument("--size", choices=("medium", "large", "giant", "all"), default="all")
+    sp_og.add_argument("--task", choices=("stitch", "navigate"), default="stitch")
+    sp_og.add_argument("--count", type=int, default=32)
+    sp_og.add_argument("--seed", type=int, default=2026)
+
+    sp_sat = sub.add_parser("sat", help="Run FocusedSAT C++20 diagnostic benchmark")
+    sp_sat.add_argument("--variables", type=int, default=64)
+    sp_sat.add_argument("--formulas", type=int, default=30)
+    sp_sat.add_argument("--flips", type=int, default=3000)
+    sp_sat.add_argument("--seed", type=int, default=1)
+
+    sp_evo = sub.add_parser("evolve", help="Evolve state-dependent linear_10_6 (CMA-ES) or symbolic GP rule")
+    sp_evo.add_argument("--mode", choices=("cma", "gp"), default="cma")
+    sp_evo.add_argument("--scenes-per-family", type=int, default=4)
+    sp_evo.add_argument("--population", type=int, default=6)
+    sp_evo.add_argument("--generations", type=int, default=4)
+    sp_evo.add_argument("--work-budget", type=float, default=256.0)
+    sp_evo.add_argument("--seed", type=int, default=131)
+    sp_evo.add_argument("--device", default="cpu")
+
+    return p
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="nmd", description="Neural Metadynamics CLI")
-    sub = parser.add_subparsers(dest="command")
-
-    sub.add_parser("doctor", help="Check Python, PyTorch CUDA, and C++20 native backend")
-
-    p_smoke = sub.add_parser("smoke", help="Run full end-to-end smoke benchmark")
-    p_smoke.add_argument("--out-dir", default="runs/smoke")
-    p_smoke.add_argument("--scenes-per-family", type=int, default=8)
-    p_smoke.add_argument("--test-per-family", type=int, default=4)
-    p_smoke.add_argument("--train-steps", type=int, default=80)
-    p_smoke.add_argument("--work-budget", type=float, default=350.0)
-    p_smoke.add_argument("--seed", type=int, default=13)
-    p_smoke.add_argument("--cpu", action="store_true")
-    p_smoke.add_argument("--eval-cuda", action="store_true")
-
-    p_sat = sub.add_parser("sat", help="Run FocusedSAT C++20 diagnostic benchmark")
-    p_sat.add_argument("--variables", type=int, default=64)
-    p_sat.add_argument("--formulas", type=int, default=30)
-    p_sat.add_argument("--flips", type=int, default=2000)
-    p_sat.add_argument("--seed", type=int, default=42)
-
-    p_evo = sub.add_parser("evolve", help="Run CMA-ES plasticity evolution on heterogeneous scenes")
-    p_evo.add_argument("--scenes-per-family", type=int, default=3)
-    p_evo.add_argument("--work-budget", type=float, default=400.0)
-    p_evo.add_argument("--population", type=int, default=6)
-    p_evo.add_argument("--generations", type=int, default=5)
-    p_evo.add_argument("--seed", type=int, default=42)
-    p_evo.add_argument("--cpu", action="store_true")
-
+    _ = ALL_2D_FAMILIES  # keep exported families referenced cleanly
+    # Prevent Windows libgomp (C++20 native) vs PyTorch libiomp5 OpenMP spin-wait thrashing
+    if platform.system() == "Windows":
+        torch.set_num_threads(1)
+    parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command == "doctor" or args.command is None:
-        return _cmd_doctor()
-    if args.command == "smoke":
-        return _cmd_smoke(args)
-    if args.command == "sat":
-        return _cmd_sat(args)
-    if args.command == "evolve":
-        return _cmd_evolve(args)
-    parser.print_help()
-    return 1
-
-
-def main_generate() -> int:
-    return main(["smoke"])
-
-
-def main_train() -> int:
-    return main(["smoke"])
-
-
-def main_eval() -> int:
-    return main(["smoke"])
-
-
-def main_clone() -> int:
-    return main(["smoke"])
-
-
-def main_evolve() -> int:
-    return main(["evolve"])
-
-
-def main_sat() -> int:
-    return main(["sat"])
-
-
-def main_report() -> int:
-    return main(["doctor"])
+    dispatch = {
+        "doctor": cmd_doctor,
+        "generate-data": cmd_generate_data,
+        "download-hf": cmd_download_hf,
+        "pipeline": cmd_pipeline,
+        "smoke": cmd_smoke,
+        "ogbench": cmd_ogbench,
+        "sat": cmd_sat_benchmark,
+        "evolve": cmd_evolve,
+    }
+    return dispatch[args.cmd](args)
 
 
 if __name__ == "__main__":

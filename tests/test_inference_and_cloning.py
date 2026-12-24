@@ -63,8 +63,12 @@ def test_budget_counter_admission_control() -> None:
 
 
 def test_all_nine_solver_arms_respect_budget() -> None:
+    from neural_metadynamics.inference.gp_plasticity import golden_ratio_seed_rule
+    from neural_metadynamics.model import BarrierGeometryNet
+
     twin_a, _ = make_geometric_twins_fixture()
-    energy = AnalyticControlEnergy().eval()
+    energy = AnalyticControlEnergy(compact_support_radius=0.18, robot_radius=0.025).eval()
+    bnet = BarrierGeometryNet(num_radii=4, hidden=32, rank=2).eval()
     obs = torch.tensor(twin_a.to_canonical_obstacles(), dtype=torch.float32).unsqueeze(0)
     mask = torch.ones((1, 2), dtype=torch.bool)
     max_work = 180.0
@@ -73,27 +77,31 @@ def test_all_nine_solver_arms_respect_budget() -> None:
         budget = OracleBudgetCounter(max_work=max_work)
         oracle = InstrumentedEnergyOracle(energy, obs, mask, budget)
         z0 = torch.zeros((1, 8, 2), dtype=torch.float32)
-        res = run_solver(arm, twin_a, oracle, z0, cfg=SolverConfig(), seed=7, max_steps=100)
+        cfg = SolverConfig(gp_rule=golden_ratio_seed_rule()) if arm == "evolved_nmd" else SolverConfig()
+        res = run_solver(arm, twin_a, oracle, z0, cfg=cfg, barrier_net=bnet, seed=7, max_steps=100)
         assert res.ledger.scalar_work(budget.hvp_weight) <= max_work + 1e-6
 
 
 def test_crucial_cloning_trial_runs_cleanly() -> None:
     rng = np.random.default_rng(12)
     scene = make_nested_s_corridor(rng, 0, 0, "test", ood=False)
-    energy = AnalyticControlEnergy().eval()
+    energy = AnalyticControlEnergy(compact_support_radius=0.18, robot_radius=0.025).eval()
     trial = run_crucial_cloning_trial(
-        scene, energy, k_waypoints=8, total_work=300.0, max_prefix_steps=80, max_post_steps=60, seed=5
+        scene, energy, k_waypoints=8, total_work=300.0, min_remaining_work=32.0,
+        max_prefix_steps=60, max_post_steps=40, quench_evals=48, seed=5,
     )
     assert trial.scene_id == 0
     if trial.reached_crossing:
-        assert set(trial.branches.keys()) == {"keep", "erase", "sham", "tabu"}
-    # A/A clone determinism gate (G1): identical seed produces identical trial outcome
+        assert set(trial.branches.keys()) == {"keep", "erase", "sham", "sham_local", "tabu"}
+    # A/A clone determinism gate (G1): identical seed produces identical trial & state hashes
     trial_aa = run_crucial_cloning_trial(
-        scene, energy, k_waypoints=8, total_work=300.0, max_prefix_steps=80, max_post_steps=60, seed=5
+        scene, energy, k_waypoints=8, total_work=300.0, min_remaining_work=32.0,
+        max_prefix_steps=60, max_post_steps=40, quench_evals=48, seed=5,
     )
     assert trial_aa.reached_crossing == trial.reached_crossing
     assert trial_aa.return_eligible == trial.return_eligible
     assert trial_aa.crossing_step == trial.crossing_step
+    assert trial_aa.prefix_state_sha256 == trial.prefix_state_sha256
     for key in trial.branches:
         assert trial_aa.branches[key] == trial.branches[key]
 

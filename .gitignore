@@ -18,6 +18,11 @@ data/raw/
 data/cache/
 checkpoints/
 runs/
+results/smoke_v2/
+results/*/shards/
+results/*/checkpoints/
+results/shards/
+*.npz
 *.safetensors
 *.pt
 *.pth
@@ -29,6 +34,7 @@ runs/
 *.so
 *.dylib
 *.exe
+native/.nmd_native_build.sha256
 
 # IDE / OS
 .vscode/

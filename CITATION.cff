@@ -1,20 +1,18 @@
 cff-version: 1.2.0
-title: "Neural Metadynamics: Learning Nonlocal Barrier Geometry for Adaptive Energy-Based Reasoning"
-message: "If you use this software or benchmark suite, please cite it using the metadata below."
+message: "If you use this software or theoretical analysis, please cite it as below."
+title: "Hill-or-Jump: Separating Nonlocal Barrier Crossing from Persistent Landscape Reshaping in Learned-Energy Planning"
 type: software
 authors:
   - family-names: Iancu
     given-names: Andrei-Anton
-repository-code: "https://github.com/iancuuandrei/neural-metadynamics"
-url: "https://github.com/iancuuandrei/neural-metadynamics"
+repository-code: "https://github.com/iancuuandrei/hill-or-jump"
 license: MIT
-version: "0.1.0"
-date-released: "2026-12-24"
+year: 2026
 keywords:
   - energy-based-models
   - equilibrium-matching
   - metadynamics
-  - nonlocal-barrier-geometry
   - trajectory-planning
-  - test-time-compute
-  - evolutionary-computation
+  - ogbench
+  - cpp20
+  - pytorch

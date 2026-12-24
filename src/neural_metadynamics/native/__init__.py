@@ -8,8 +8,10 @@ from neural_metadynamics.native.bindings import (
     paired_bootstrap,
     rrt_connect_2d,
     rrt_connect_arm,
+    synthesize_negatives,
     verify_arm,
     verify_paths,
+    verify_paths_box,
 )
 
 __all__ = [
@@ -20,6 +22,8 @@ __all__ = [
     "paired_bootstrap",
     "rrt_connect_2d",
     "rrt_connect_arm",
+    "synthesize_negatives",
     "verify_arm",
     "verify_paths",
+    "verify_paths_box",
 ]

@@ -80,12 +80,15 @@ sat:
 benchmark:
   methods:
     - ems_gd
+    - ems_nag
     - ems_ula
     - ems_restarts
-    - shape_hamiltonian
+    - event_triggered_heavy_ball
     - probe_and_jump
+    - learned_probe_and_jump
     - isotropic_metadynamics
     - explicit_tabu
+    - heuristic_anisotropic
     - neural_metadynamics
     - evolved_nmd
   budgets: [oracle, wall]

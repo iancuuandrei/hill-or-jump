@@ -110,6 +110,42 @@ inline double seg_seg_dist(
     return std::sqrt(std::max(0.0, d2));
 }
 
+inline double seg_aabb_dist(
+    double ax, double ay, double bx, double by,
+    double xmin, double ymin, double xmax, double ymax
+) {
+    // 1. Endpoint inside box -> distance 0
+    if ((ax >= xmin && ax <= xmax && ay >= ymin && ay <= ymax) ||
+        (bx >= xmin && bx <= xmax && by >= ymin && by <= ymax)) {
+        return 0.0;
+    }
+    // 2. Liang-Barsky slab intersection -> distance 0
+    double t0 = 0.0, t1 = 1.0;
+    const double dx = bx - ax, dy = by - ay;
+    auto clip = [&](double p, double q) -> bool {
+        if (p == 0.0) return q >= 0.0;
+        const double r = q / p;
+        if (p < 0.0) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
+        return true;
+    };
+    if (clip(-dx, ax - xmin) && clip(dx, xmax - ax) &&
+        clip(-dy, ay - ymin) && clip(dy, ymax - ay)) {
+        return 0.0;
+    }
+    // 3. Disjoint convex segment & AABB: exact min distance is to the 4 edges
+    double d = seg_seg_dist(ax, ay, bx, by, xmin, ymin, xmax, ymin);
+    d = std::min(d, seg_seg_dist(ax, ay, bx, by, xmax, ymin, xmax, ymax));
+    d = std::min(d, seg_seg_dist(ax, ay, bx, by, xmax, ymax, xmin, ymax));
+    d = std::min(d, seg_seg_dist(ax, ay, bx, by, xmin, ymax, xmin, ymin));
+    return d;
+}
+
 bool check_finite_array(const double* ptr, int64_t n) {
     for (int64_t i = 0; i < n; ++i) {
         if (!std::isfinite(ptr[i])) return false;
@@ -117,34 +153,73 @@ bool check_finite_array(const double* ptr, int64_t n) {
     return true;
 }
 
+inline double oriented_bounds_clearance(
+    double ax, double ay, double bx, double by,
+    const double* bounds, double frame_angle, double robot_radius
+) {
+    double lax = ax, lay = ay, lbx = bx, lby = by;
+    if (std::abs(frame_angle) > 1e-15) {
+        const double c = std::cos(frame_angle);
+        const double s = std::sin(frame_angle);
+        // World -> workspace local: R(-angle) * p
+        lax = c * ax + s * ay;
+        lay = -s * ax + c * ay;
+        lbx = c * bx + s * by;
+        lby = -s * bx + c * by;
+    }
+    const double xmin = bounds[0] + robot_radius;
+    const double ymin = bounds[1] + robot_radius;
+    const double xmax = bounds[2] - robot_radius;
+    const double ymax = bounds[3] - robot_radius;
+    return std::min({
+        lax - xmin, xmax - lax, lay - ymin, ymax - lay,
+        lbx - xmin, xmax - lbx, lby - ymin, ymax - lby
+    });
+}
+
 bool verify_single_2d_edge(
     double ax, double ay, double bx, double by,
     const double* obs, int32_t n_obs,
     const double* bounds, double robot_radius,
     double* out_min_clearance = nullptr,
-    int32_t* out_worst_obs = nullptr
+    int32_t* out_worst_obs = nullptr,
+    double frame_angle = 0.0,
+    double clearance_eps = 0.0
 ) {
-    const double xmin = bounds[0] + robot_radius;
-    const double ymin = bounds[1] + robot_radius;
-    const double xmax = bounds[2] - robot_radius;
-    const double ymax = bounds[3] - robot_radius;
-    double best = std::min({
-        ax - xmin, xmax - ax, ay - ymin, ymax - ay,
-        bx - xmin, xmax - bx, by - ymin, ymax - by
-    });
+    double best = oriented_bounds_clearance(ax, ay, bx, by, bounds, frame_angle, robot_radius);
     int32_t worst_o = -1;
+    if (!out_min_clearance && best <= clearance_eps) {
+        return false;
+    }
+    const double smin_x = std::min(ax, bx);
+    const double smax_x = std::max(ax, bx);
+    const double smin_y = std::min(ay, by);
+    const double smax_y = std::max(ay, by);
     for (int32_t j = 0; j < n_obs; ++j) {
         const double* o = obs + j * 5;
+        const double inf_r = o[4] + robot_radius + clearance_eps;
+        // Fast AABB broad-phase rejection when checking boolean feasibility only
+        if (!out_min_clearance) {
+            const double omin_x = std::min(o[0], o[2]) - inf_r;
+            const double omax_x = std::max(o[0], o[2]) + inf_r;
+            if (smax_x < omin_x || smin_x > omax_x) continue;
+            const double omin_y = std::min(o[1], o[3]) - inf_r;
+            const double omax_y = std::max(o[1], o[3]) + inf_r;
+            if (smax_y < omin_y || smin_y > omax_y) continue;
+        }
         const double d = seg_seg_dist(ax, ay, bx, by, o[0], o[1], o[2], o[3]);
         const double c = d - (o[4] + robot_radius);
         if (c < best) {
             best = c;
             worst_o = j;
+            if (!out_min_clearance && best <= clearance_eps) {
+                return false;
+            }
         }
     }
     if (out_min_clearance) *out_min_clearance = best;
     if (out_worst_obs) *out_worst_obs = worst_o;
-    return best > 0.0;
+    return best > clearance_eps;
 }
 
 void verify_single_2d_path(
@@ -152,7 +227,9 @@ void verify_single_2d_path(
     const double* obs, int32_t n_obs,
     const double* bounds, double robot_radius,
     uint8_t& out_status, double& out_min_c,
-    int32_t& out_worst_seg, int32_t& out_worst_obs
+    int32_t& out_worst_seg, int32_t& out_worst_obs,
+    double frame_angle = 0.0,
+    double clearance_eps = 0.0
 ) {
     double best = std::numeric_limits<double>::infinity();
     int32_t w_seg = -1;
@@ -163,7 +240,7 @@ void verify_single_2d_path(
         verify_single_2d_edge(
             path[s * 2], path[s * 2 + 1],
             path[(s + 1) * 2], path[(s + 1) * 2 + 1],
-            obs, n_obs, bounds, robot_radius, &seg_c, &seg_o
+            obs, n_obs, bounds, robot_radius, &seg_c, &seg_o, frame_angle, clearance_eps
         );
         if (seg_c < best) {
             best = seg_c;
@@ -174,7 +251,52 @@ void verify_single_2d_path(
     out_min_c = best;
     out_worst_seg = w_seg;
     out_worst_obs = w_obs;
-    out_status = (best > 0.0) ? 1 : 0;
+    out_status = (best > clearance_eps) ? 1 : 0;
+}
+
+void verify_single_2d_path_boxes(
+    const double* path, int32_t points,
+    const double* boxes, int32_t n_boxes,
+    const double* bounds, double robot_radius,
+    double clearance_eps,
+    uint8_t& out_status, double& out_min_c,
+    int32_t& out_worst_seg, int32_t& out_worst_box
+) {
+    double best = std::numeric_limits<double>::infinity();
+    int32_t w_seg = -1;
+    int32_t w_box = -1;
+    const double xmin = bounds[0] + robot_radius;
+    const double ymin = bounds[1] + robot_radius;
+    const double xmax = bounds[2] - robot_radius;
+    const double ymax = bounds[3] - robot_radius;
+
+    for (int32_t s = 0; s < points - 1; ++s) {
+        const double ax = path[s * 2], ay = path[s * 2 + 1];
+        const double bx = path[(s + 1) * 2], by = path[(s + 1) * 2 + 1];
+        double seg_c = std::min({
+            ax - xmin, xmax - ax, ay - ymin, ymax - ay,
+            bx - xmin, xmax - bx, by - ymin, ymax - by
+        });
+        int32_t seg_b = -1;
+        for (int32_t j = 0; j < n_boxes; ++j) {
+            const double* bx4 = boxes + j * 4;
+            const double d = seg_aabb_dist(ax, ay, bx, by, bx4[0], bx4[1], bx4[2], bx4[3]);
+            const double c = d - robot_radius;
+            if (c < seg_c) {
+                seg_c = c;
+                seg_b = j;
+            }
+        }
+        if (seg_c < best) {
+            best = seg_c;
+            w_seg = s;
+            w_box = seg_b;
+        }
+    }
+    out_min_c = best;
+    out_worst_seg = w_seg;
+    out_worst_box = w_box;
+    out_status = (best > clearance_eps) ? 1 : 0;
 }
 
 // ---------- 6-DOF Planar Arm Kinematics & Lipschitz Bisection ----------
@@ -288,16 +410,15 @@ uint8_t verify_arm_edge(
     if (cb <= 0.0) { out_lb = cb; return 0; }
 
     struct Interval { double t0, t1; int32_t depth; };
-    std::vector<Interval> stack;
-    stack.reserve(64);
-    stack.push_back({0.0, 1.0, 0});
+    Interval stack[64];
+    int32_t sp = 0;
+    stack[sp++] = {0.0, 1.0, 0};
 
     double min_lb = std::min(ca, cb);
     bool any_unresolved = false;
 
-    while (!stack.empty()) {
-        Interval iv = stack.back();
-        stack.pop_back();
+    while (sp > 0) {
+        Interval iv = stack[--sp];
         ++out_intervals;
 
         const double h = iv.t1 - iv.t0;
@@ -332,12 +453,12 @@ uint8_t verify_arm_edge(
 
         if (certified) {
             if (iv_lb < min_lb) min_lb = iv_lb;
-        } else if (iv.depth >= max_depth) {
+        } else if (iv.depth >= max_depth || sp + 2 > 64) {
             any_unresolved = true;
             if (iv_lb < min_lb) min_lb = iv_lb;
         } else {
-            stack.push_back({tm, iv.t1, iv.depth + 1});
-            stack.push_back({iv.t0, tm, iv.depth + 1});
+            stack[sp++] = {tm, iv.t1, iv.depth + 1};
+            stack[sp++] = {iv.t0, tm, iv.depth + 1};
         }
     }
 
@@ -380,21 +501,52 @@ bool resample_and_verify_2d(
         };
     };
 
-    // Attempt 1: If raw.size() <= target_points, keep all corners and subdivide longest segments.
+    // Attempt 1: Exact uniform interpolation for unobstructed direct straight paths (zero residual),
+    // or proportional arc-length corner-preserving allocation when raw.size() <= target_points.
     if (static_cast<int32_t>(raw.size()) <= target_points) {
-        std::vector<std::array<double, 2>> pts = raw;
-        while (static_cast<int32_t>(pts.size()) < target_points) {
-            size_t best_i = 0;
-            double best_len = -1.0;
-            for (size_t i = 0; i + 1 < pts.size(); ++i) {
-                const double len = std::hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-                if (len > best_len) { best_len = len; best_i = i; }
+        std::vector<std::array<double, 2>> pts;
+        pts.reserve(static_cast<size_t>(target_points));
+        if (raw.size() == 2) {
+            for (int32_t i = 0; i < target_points; ++i) {
+                const double alpha = static_cast<double>(i) / static_cast<double>(target_points - 1);
+                pts.push_back({
+                    raw[0][0] + alpha * (raw[1][0] - raw[0][0]),
+                    raw[0][1] + alpha * (raw[1][1] - raw[0][1])
+                });
             }
-            std::array<double, 2> mid = {
-                0.5 * (pts[best_i][0] + pts[best_i + 1][0]),
-                0.5 * (pts[best_i][1] + pts[best_i + 1][1])
-            };
-            pts.insert(pts.begin() + static_cast<ptrdiff_t>(best_i + 1), mid);
+        } else {
+            const size_t n_seg = raw.size() - 1;
+            const int32_t extra = target_points - static_cast<int32_t>(raw.size());
+            std::vector<int32_t> subs(n_seg, 0);
+            std::vector<double> rem(n_seg, 0.0);
+            int32_t assigned = 0;
+            for (size_t i = 0; i < n_seg; ++i) {
+                const double seg_len = cum[i + 1] - cum[i];
+                const double exact = (seg_len / total) * static_cast<double>(extra);
+                subs[i] = static_cast<int32_t>(std::floor(exact));
+                rem[i] = exact - static_cast<double>(subs[i]);
+                assigned += subs[i];
+            }
+            while (assigned < extra) {
+                size_t best_i = 0;
+                for (size_t i = 1; i < n_seg; ++i) {
+                    if (rem[i] > rem[best_i]) best_i = i;
+                }
+                subs[best_i] += 1;
+                rem[best_i] = -1.0;
+                ++assigned;
+            }
+            pts.push_back(raw[0]);
+            for (size_t i = 0; i < n_seg; ++i) {
+                const int32_t k_sub = subs[i] + 1;
+                for (int32_t m = 1; m <= k_sub; ++m) {
+                    const double alpha = static_cast<double>(m) / static_cast<double>(k_sub);
+                    pts.push_back({
+                        raw[i][0] + alpha * (raw[i + 1][0] - raw[i][0]),
+                        raw[i][1] + alpha * (raw[i + 1][1] - raw[i][1])
+                    });
+                }
+            }
         }
         for (int32_t i = 0; i < target_points; ++i) {
             out_flat[i * 2] = pts[i][0];
@@ -575,7 +727,7 @@ bool resample_and_verify_arm(
 extern "C" {
 
 NMD_API uint32_t nmd_abi_version(void) {
-    return 0x00010000U;
+    return 0x00020000U;
 }
 
 NMD_API const char* nmd_last_error(void) {
@@ -641,6 +793,304 @@ NMD_API int32_t nmd_verify_paths_v1(
             worst_segment[b],
             worst_obstacle[b]
         );
+    }
+    return 0;
+}
+
+NMD_API int32_t nmd_verify_paths_v2(
+    const double* paths,
+    const double* obstacles,
+    const int32_t* obstacle_counts,
+    const double* bounds,
+    const double* frame_angles,
+    const double* robot_radii,
+    double clearance_eps,
+    int64_t batch,
+    int32_t points,
+    int32_t max_obstacles,
+    int32_t threads,
+    uint8_t* status,
+    double* min_clearance,
+    int32_t* worst_segment,
+    int32_t* worst_obstacle
+) {
+    if (!paths || !obstacle_counts || !bounds || !robot_radii ||
+        !status || !min_clearance || !worst_segment || !worst_obstacle) {
+        return set_error(-1, "null pointer passed to nmd_verify_paths_v2");
+    }
+    if (max_obstacles > 0 && !obstacles) {
+        return set_error(-1, "null obstacles with max_obstacles > 0");
+    }
+    if (batch < 0 || points < 2 || max_obstacles < 0 || !std::isfinite(clearance_eps) || clearance_eps < 0.0) {
+        return set_error(-2, "invalid dimensions or clearance_eps in nmd_verify_paths_v2");
+    }
+    if (batch == 0) return 0;
+
+    if (!check_finite_array(paths, batch * points * 2) ||
+        !check_finite_array(bounds, batch * 4) ||
+        !check_finite_array(robot_radii, batch) ||
+        (frame_angles && !check_finite_array(frame_angles, batch))) {
+        return set_error(-3, "nonfinite input in nmd_verify_paths_v2");
+    }
+    for (int64_t b = 0; b < batch; ++b) {
+        if (robot_radii[b] < 0.0) return set_error(-2, "negative robot_radius");
+        const int32_t n_obs = obstacle_counts[b];
+        if (n_obs < 0 || n_obs > max_obstacles) {
+            return set_error(-2, "obstacle_count out of range");
+        }
+        if (n_obs > 0 && !check_finite_array(obstacles + b * max_obstacles * 5, static_cast<int64_t>(n_obs) * 5)) {
+            return set_error(-3, "nonfinite obstacle coordinate");
+        }
+    }
+
+#ifdef _OPENMP
+    const int n_threads = threads > 0 ? threads : omp_get_max_threads();
+    #pragma omp parallel for if (batch >= 16) schedule(static) num_threads(n_threads)
+#endif
+    for (int64_t b = 0; b < batch; ++b) {
+        const double ang = frame_angles ? frame_angles[b] : 0.0;
+        verify_single_2d_path(
+            paths + b * points * 2,
+            points,
+            obstacles ? (obstacles + b * max_obstacles * 5) : nullptr,
+            obstacle_counts[b],
+            bounds + b * 4,
+            robot_radii[b],
+            status[b],
+            min_clearance[b],
+            worst_segment[b],
+            worst_obstacle[b],
+            ang,
+            clearance_eps
+        );
+    }
+    return 0;
+}
+
+NMD_API int32_t nmd_verify_paths_box_v1(
+    const double* paths,
+    const double* boxes,
+    const int32_t* box_counts,
+    const double* bounds,
+    const double* robot_radii,
+    double clearance_eps,
+    int64_t batch,
+    int32_t points,
+    int32_t max_boxes,
+    int32_t threads,
+    uint8_t* status,
+    double* min_clearance,
+    int32_t* worst_segment,
+    int32_t* worst_box
+) {
+    if (!paths || !box_counts || !bounds || !robot_radii ||
+        !status || !min_clearance || !worst_segment || !worst_box) {
+        return set_error(-1, "null pointer passed to nmd_verify_paths_box_v1");
+    }
+    if (max_boxes > 0 && !boxes) {
+        return set_error(-1, "null boxes with max_boxes > 0");
+    }
+    if (batch < 0 || points < 2 || max_boxes < 0 || !std::isfinite(clearance_eps) || clearance_eps < 0.0) {
+        return set_error(-2, "invalid dimensions or clearance_eps in nmd_verify_paths_box_v1");
+    }
+    if (batch == 0) return 0;
+
+    if (!check_finite_array(paths, batch * points * 2) ||
+        !check_finite_array(bounds, batch * 4) ||
+        !check_finite_array(robot_radii, batch)) {
+        return set_error(-3, "nonfinite input in nmd_verify_paths_box_v1");
+    }
+    for (int64_t b = 0; b < batch; ++b) {
+        if (robot_radii[b] < 0.0) return set_error(-2, "negative robot_radius");
+        const int32_t nb = box_counts[b];
+        if (nb < 0 || nb > max_boxes) return set_error(-2, "box_count out of range");
+        if (nb > 0 && !check_finite_array(boxes + b * max_boxes * 4, static_cast<int64_t>(nb) * 4)) {
+            return set_error(-3, "nonfinite box coordinate");
+        }
+    }
+
+#ifdef _OPENMP
+    const int n_threads = threads > 0 ? threads : omp_get_max_threads();
+    #pragma omp parallel for if (batch >= 16) schedule(static) num_threads(n_threads)
+#endif
+    for (int64_t b = 0; b < batch; ++b) {
+        verify_single_2d_path_boxes(
+            paths + b * points * 2,
+            points,
+            boxes ? (boxes + b * max_boxes * 4) : nullptr,
+            box_counts[b],
+            bounds + b * 4,
+            robot_radii[b],
+            clearance_eps,
+            status[b],
+            min_clearance[b],
+            worst_segment[b],
+            worst_box[b]
+        );
+    }
+    return 0;
+}
+
+NMD_API int32_t nmd_synthesize_negatives_v1(
+    const float* clean_z,
+    const double* starts,
+    const double* goals,
+    const double* obstacles,
+    const int32_t* obstacle_counts,
+    const double* bounds,
+    const double* frame_angles,
+    const double* robot_radii,
+    const uint64_t* seeds,
+    int64_t batch,
+    int32_t max_obstacles,
+    int32_t k_waypoints,
+    int32_t num_negatives,
+    double residual_bound,
+    double clearance_eps,
+    int32_t threads,
+    float* neg_z,
+    uint8_t* neg_valid_mask
+) {
+    if (!clean_z || !starts || !goals || !obstacle_counts || !bounds || !robot_radii || !seeds ||
+        !neg_z || !neg_valid_mask) {
+        return set_error(-1, "null pointer in nmd_synthesize_negatives_v1");
+    }
+    if (max_obstacles > 0 && !obstacles) return set_error(-1, "null obstacles");
+    if (batch < 0 || max_obstacles < 0 || k_waypoints < 1 || num_negatives < 0 ||
+        !std::isfinite(residual_bound) || residual_bound <= 0.0 ||
+        !std::isfinite(clearance_eps) || clearance_eps < 0.0) {
+        return set_error(-2, "invalid dimensions in nmd_synthesize_negatives_v1");
+    }
+    if (batch == 0 || num_negatives == 0) return 0;
+
+    if (!check_finite_array(starts, batch * 2) ||
+        !check_finite_array(goals, batch * 2) ||
+        !check_finite_array(bounds, batch * 4) ||
+        !check_finite_array(robot_radii, batch) ||
+        (frame_angles && !check_finite_array(frame_angles, batch))) {
+        return set_error(-3, "nonfinite input in nmd_synthesize_negatives_v1");
+    }
+
+    const int32_t P = k_waypoints + 2;
+    const int32_t D = k_waypoints * 2;
+
+#ifdef _OPENMP
+    const int n_threads = threads > 0 ? threads : omp_get_max_threads();
+    #pragma omp parallel for if (batch >= 16) schedule(static) num_threads(n_threads)
+#endif
+    for (int64_t b = 0; b < batch; ++b) {
+        SplitMix64 rng(seeds[b]);
+        auto draw_normal = [&]() -> double {
+            const double u1 = std::max(1e-12, rng.uniform01());
+            const double u2 = rng.uniform01();
+            return std::sqrt(-2.0 * std::log(u1)) * std::cos(6.28318530717958647692 * u2);
+        };
+
+        const double sx = starts[b * 2], sy = starts[b * 2 + 1];
+        const double gx = goals[b * 2], gy = goals[b * 2 + 1];
+        const double mx = 0.5 * (sx + gx), my = 0.5 * (sy + gy);
+        const double dx = gx - sx, dy = gy - sy;
+        const double dist = std::hypot(dx, dy);
+        const double e1x = dist > 1e-12 ? dx / dist : 1.0;
+        const double e1y = dist > 1e-12 ? dy / dist : 0.0;
+        const double e2x = -e1y, e2y = e1x;
+        const double inv_scale = 0.5 * dist;
+
+        const double* obs = obstacles ? (obstacles + b * max_obstacles * 5) : nullptr;
+        const int32_t n_obs = obstacle_counts[b];
+        const double* bnd = bounds + b * 4;
+        const double ang = frame_angles ? frame_angles[b] : 0.0;
+        const double rr = robot_radii[b];
+        const float* cz = clean_z + b * D;
+        float* out_base = neg_z + b * static_cast<int64_t>(num_negatives) * D;
+        uint8_t* mask_base = neg_valid_mask + b * num_negatives;
+
+        std::memset(out_base, 0, static_cast<size_t>(num_negatives) * static_cast<size_t>(D) * sizeof(float));
+        std::memset(mask_base, 0, static_cast<size_t>(num_negatives));
+
+        std::vector<float> cand(static_cast<size_t>(D));
+        std::vector<double> w_path(static_cast<size_t>(P) * 2);
+        int32_t found = 0;
+
+        auto try_candidate = [&](const std::vector<float>& c_raw) -> bool {
+            // 1. Clip to residual_bound and roundtrip through FP32 BEFORE verification!
+            for (int32_t i = 0; i < D; ++i) {
+                const double v = std::max(-residual_bound, std::min(residual_bound, static_cast<double>(c_raw[i])));
+                cand[i] = static_cast<float>(v);
+            }
+            // Reject near-duplicates against already accepted negatives for this example
+            for (int32_t prev = 0; prev < found; ++prev) {
+                const float* p_ptr = out_base + prev * D;
+                double sq = 0.0;
+                for (int32_t i = 0; i < D; ++i) {
+                    const double diff = static_cast<double>(cand[i]) - static_cast<double>(p_ptr[i]);
+                    sq += diff * diff;
+                }
+                if (std::sqrt(sq / static_cast<double>(D)) < 0.06) return false;
+            }
+            // 2. Reconstruct world path from exact FP32 canonical residual
+            w_path[0] = sx; w_path[1] = sy;
+            w_path[(P - 1) * 2] = gx; w_path[(P - 1) * 2 + 1] = gy;
+            for (int32_t k = 0; k < k_waypoints; ++k) {
+                const double alpha = static_cast<double>(k + 1) / static_cast<double>(k_waypoints + 1);
+                const double cx = (-1.0 + 2.0 * alpha) + static_cast<double>(cand[k * 2]);
+                const double cy = static_cast<double>(cand[k * 2 + 1]);
+                w_path[(k + 1) * 2] = mx + inv_scale * (cx * e1x + cy * e2x);
+                w_path[(k + 1) * 2 + 1] = my + inv_scale * (cx * e1y + cy * e2y);
+            }
+            uint8_t st = 0; double mc = 0.0; int32_t ws = -1, wo = -1;
+            verify_single_2d_path(w_path.data(), P, obs, n_obs, bnd, rr, st, mc, ws, wo, ang, clearance_eps);
+            // Accept only verified colliding trajectories (preferring obstacle collision wo >= 0)
+            if (st == 0) {
+                std::memcpy(out_base + found * D, cand.data(), static_cast<size_t>(D) * sizeof(float));
+                mask_base[found] = 1;
+                ++found;
+                return true;
+            }
+            return false;
+        };
+
+        // Diverse candidate schedule: hard near-boundary perturbations, opposite-side mirror,
+        // straight-line shortcuts with small jitter, and structured multi-scale perturbations.
+        std::vector<float> tmp(static_cast<size_t>(D));
+        const double scales[6] = {0.14, 0.24, 0.38, 0.55, 0.78, 0.95};
+        for (int32_t attempt = 0; attempt < 64 && found < num_negatives; ++attempt) {
+            if (attempt == 0) {
+                // Opposite-side mirror (hard topological negative)
+                for (int32_t k = 0; k < k_waypoints; ++k) {
+                    tmp[k * 2] = cz[k * 2] + static_cast<float>(0.04 * draw_normal());
+                    tmp[k * 2 + 1] = -0.85f * cz[k * 2 + 1] + static_cast<float>(0.06 * draw_normal());
+                }
+            } else if (attempt == 1) {
+                // Smooth shrinkage toward obstacle corridor with random jitter (distinct from z=0)
+                const double shrink = 0.20 + 0.35 * rng.uniform01();
+                for (int32_t i = 0; i < D; ++i) {
+                    tmp[i] = static_cast<float>(shrink * static_cast<double>(cz[i]) + 0.08 * draw_normal());
+                }
+            } else if (attempt == 2) {
+                // Straight-line perturbation (near z=0, never bit-identical across scenes)
+                for (int32_t i = 0; i < D; ++i) {
+                    tmp[i] = static_cast<float>(0.05 * draw_normal());
+                }
+            } else if (attempt % 2 == 1) {
+                // Hard local perturbation around clean expert (forces crisp energy wall!)
+                const double sc = scales[(attempt / 2) % 6];
+                for (int32_t i = 0; i < D; ++i) {
+                    tmp[i] = static_cast<float>(static_cast<double>(cz[i]) + sc * draw_normal());
+                }
+            } else {
+                // Global smooth low-frequency Fourier-like random trajectory
+                const double a1 = (2.0 * rng.uniform01() - 1.0) * 0.9;
+                const double a2 = (2.0 * rng.uniform01() - 1.0) * 0.45;
+                const double b1 = (2.0 * rng.uniform01() - 1.0) * 0.45;
+                for (int32_t k = 0; k < k_waypoints; ++k) {
+                    const double ph = 3.14159265358979323846 * static_cast<double>(k + 1) / static_cast<double>(k_waypoints + 1);
+                    tmp[k * 2] = static_cast<float>(b1 * std::sin(2.0 * ph) + 0.08 * draw_normal());
+                    tmp[k * 2 + 1] = static_cast<float>(a1 * std::sin(ph) + a2 * std::sin(2.0 * ph) + 0.08 * draw_normal());
+                }
+            }
+            try_candidate(tmp);
+        }
     }
     return 0;
 }
@@ -758,10 +1208,26 @@ NMD_API int32_t nmd_rrt_connect_v1(
     }
     if (max_obstacles > 0 && !obstacles) return set_error(-1, "null obstacles");
     if (batch < 0 || interior_points < 1 || max_experts < 1 || restarts < 1 || max_nodes < 2 ||
-        step_size <= 0.0 || goal_bias < 0.0 || goal_bias > 1.0) {
+        !std::isfinite(step_size) || step_size <= 0.0 ||
+        !std::isfinite(goal_bias) || goal_bias < 0.0 || goal_bias > 1.0) {
         return set_error(-2, "invalid parameter in nmd_rrt_connect_v1");
     }
     if (batch == 0) return 0;
+
+    if (!check_finite_array(starts, batch * 2) ||
+        !check_finite_array(goals, batch * 2) ||
+        !check_finite_array(bounds, batch * 4) ||
+        !check_finite_array(robot_radii, batch)) {
+        return set_error(-3, "nonfinite input in nmd_rrt_connect_v1");
+    }
+    for (int64_t b = 0; b < batch; ++b) {
+        if (robot_radii[b] < 0.0) return set_error(-2, "negative robot_radius in nmd_rrt_connect_v1");
+        const int32_t n_obs = obstacle_counts[b];
+        if (n_obs < 0 || n_obs > max_obstacles) return set_error(-2, "obstacle_count out of range");
+        if (n_obs > 0 && !check_finite_array(obstacles + b * max_obstacles * 5, static_cast<int64_t>(n_obs) * 5)) {
+            return set_error(-3, "nonfinite obstacle in nmd_rrt_connect_v1");
+        }
+    }
 
     const int32_t P = interior_points + 2;
     int32_t alloc_err = 0;
@@ -990,10 +1456,29 @@ NMD_API int32_t nmd_rrt_arm_v1(
     }
     if (max_obstacles > 0 && !obstacles) return set_error(-1, "null obstacles");
     if (batch < 0 || interior_points < 1 || max_experts < 1 || restarts < 1 || max_nodes < 2 ||
-        step_size <= 0.0 || max_depth < 0 || max_depth > 24) {
+        !std::isfinite(step_size) || step_size <= 0.0 ||
+        !std::isfinite(goal_bias) || goal_bias < 0.0 || goal_bias > 1.0 ||
+        !std::isfinite(numerical_margin) || numerical_margin < 0.0 ||
+        max_depth < 0 || max_depth > 24) {
         return set_error(-2, "invalid parameter in nmd_rrt_arm_v1");
     }
     if (batch == 0) return 0;
+
+    if (!check_finite_array(starts, batch * ARM_DOF) ||
+        !check_finite_array(goals, batch * ARM_DOF) ||
+        !check_finite_array(link_lengths, batch * ARM_DOF) ||
+        !check_finite_array(link_radii, batch * ARM_DOF) ||
+        !check_finite_array(base_xy, batch * 2) ||
+        !check_finite_array(joint_limits, batch * ARM_DOF * 2)) {
+        return set_error(-3, "nonfinite input in nmd_rrt_arm_v1");
+    }
+    for (int64_t b = 0; b < batch; ++b) {
+        const int32_t n_obs = obstacle_counts[b];
+        if (n_obs < 0 || n_obs > max_obstacles) return set_error(-2, "obstacle_count out of range");
+        if (n_obs > 0 && !check_finite_array(obstacles + b * max_obstacles * 5, static_cast<int64_t>(n_obs) * 5)) {
+            return set_error(-3, "nonfinite obstacle in nmd_rrt_arm_v1");
+        }
+    }
 
     const int32_t P = interior_points + 2;
     int32_t alloc_err = 0;

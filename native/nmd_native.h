@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-// ABI version 0x00010000 (v1.0)
+// ABI version 0x00020000 (v2.0 — backward-compatible with all v1 entrypoints)
 NMD_API uint32_t nmd_abi_version(void);
 
 // Thread-local human-readable diagnostic for last non-zero return code.
@@ -32,12 +32,7 @@ NMD_API const char* nmd_last_error(void);
 //   2  unresolved (e.g., bisection depth exhausted on arm)
 //   3  planning budget exhausted
 
-// Exact continuous segment-capsule verification for 2D polyline paths.
-// paths:           [batch, points, 2]
-// obstacles:       [batch, max_obstacles, 5]  (ax, ay, bx, by, radius)
-// obstacle_counts: [batch]
-// bounds:          [batch, 4]  (xmin, ymin, xmax, ymax)
-// robot_radii:     [batch]
+// Exact continuous segment-capsule verification for 2D polyline paths (v1: axis-aligned, eps=0).
 NMD_API int32_t nmd_verify_paths_v1(
     const double* paths,
     const double* obstacles,
@@ -54,13 +49,82 @@ NMD_API int32_t nmd_verify_paths_v1(
     int32_t* worst_obstacle
 );
 
+// Exact continuous segment-capsule verification (v2): supports oriented workspace bounds & clearance_eps.
+// bounds:       [batch, 4] local workspace box (xmin, ymin, xmax, ymax)
+// frame_angles: [batch] rotation angle (radians) of workspace box in world frame (nullptr -> 0.0)
+// clearance_eps: minimum strictly positive clearance required for status==1 (e.g. 1e-5)
+NMD_API int32_t nmd_verify_paths_v2(
+    const double* paths,
+    const double* obstacles,
+    const int32_t* obstacle_counts,
+    const double* bounds,
+    const double* frame_angles,
+    const double* robot_radii,
+    double clearance_eps,
+    int64_t batch,
+    int32_t points,
+    int32_t max_obstacles,
+    int32_t threads,
+    uint8_t* status,
+    double* min_clearance,
+    int32_t* worst_segment,
+    int32_t* worst_obstacle
+);
+
+// Exact continuous segment-to-AABB box verification (for OGBench PointMaze 4x4 wall grids).
+// boxes:      [batch, max_boxes, 4]  (xmin, ymin, xmax, ymax)
+// box_counts: [batch]
+// bounds:     [batch, 4]  world workspace box (xmin, ymin, xmax, ymax)
+NMD_API int32_t nmd_verify_paths_box_v1(
+    const double* paths,
+    const double* boxes,
+    const int32_t* box_counts,
+    const double* bounds,
+    const double* robot_radii,
+    double clearance_eps,
+    int64_t batch,
+    int32_t points,
+    int32_t max_boxes,
+    int32_t threads,
+    uint8_t* status,
+    double* min_clearance,
+    int32_t* worst_segment,
+    int32_t* worst_box
+);
+
+// Fast C++20/OpenMP deterministic root-keyed verified negative trajectory synthesizer.
+// clean_z:          [batch, k_waypoints, 2] canonical interior residuals (FP32-quantized input)
+// starts, goals:    [batch, 2] world start and goal
+// obstacles:        [batch, max_obstacles, 5] world capsules
+// obstacle_counts:  [batch]
+// bounds:           [batch, 4] local workspace bounds
+// frame_angles:     [batch] workspace rotation angles (radians)
+// robot_radii:      [batch]
+// seeds:            [batch] deterministic per-example root-derived RNG seeds
+// neg_z:            [batch, num_negatives, k_waypoints, 2] output FP32-roundtripped verified negatives
+// neg_valid_mask:   [batch, num_negatives] 1 = verified obstacle/boundary collision, 0 = unavailable
+NMD_API int32_t nmd_synthesize_negatives_v1(
+    const float* clean_z,
+    const double* starts,
+    const double* goals,
+    const double* obstacles,
+    const int32_t* obstacle_counts,
+    const double* bounds,
+    const double* frame_angles,
+    const double* robot_radii,
+    const uint64_t* seeds,
+    int64_t batch,
+    int32_t max_obstacles,
+    int32_t k_waypoints,
+    int32_t num_negatives,
+    double residual_bound,
+    double clearance_eps,
+    int32_t threads,
+    float* neg_z,
+    uint8_t* neg_valid_mask
+);
+
 // Continuous Lipschitz-bisection collision verification for 6-DOF planar arm.
-// joint_paths:  [batch, points, 6]
-// link_lengths: [batch, 6]
-// link_radii:   [batch, 6]
-// base_xy:      [batch, 2]
-// obstacles:    [batch, max_obstacles, 5]
-// joint_limits: [batch, 6, 2]  (low, high)
 NMD_API int32_t nmd_verify_arm_v1(
     const double* joint_paths,
     const double* link_lengths,
@@ -82,10 +146,6 @@ NMD_API int32_t nmd_verify_arm_v1(
 );
 
 // Multi-modal bidirectional RRT-Connect + shortcutting for 2D navigation scenes.
-// expert_paths:  [batch, max_experts, interior_points + 2, 2]
-// expert_counts: [batch]
-// edge_checks:   [batch]
-// status:        [batch]
 NMD_API int32_t nmd_rrt_connect_v1(
     const double* starts,
     const double* goals,
@@ -111,7 +171,6 @@ NMD_API int32_t nmd_rrt_connect_v1(
 );
 
 // Multi-modal bidirectional RRT-Connect + shortcutting for 6-DOF planar arm.
-// expert_paths: [batch, max_experts, interior_points + 2, 6]
 NMD_API int32_t nmd_rrt_arm_v1(
     const double* starts,
     const double* goals,
@@ -142,10 +201,6 @@ NMD_API int32_t nmd_rrt_arm_v1(
 );
 
 // Stratified paired scene-group bootstrap (deterministic across thread counts).
-// paired_deltas:   [scene_groups, contrasts]
-// stratum_offsets: [strata + 1]
-// observed_means:  [contrasts]
-// replicate_means: [replicates, contrasts]
 NMD_API int32_t nmd_paired_bootstrap_v1(
     const double* paired_deltas,
     const int64_t* stratum_offsets,
@@ -160,7 +215,6 @@ NMD_API int32_t nmd_paired_bootstrap_v1(
 );
 
 // Exact FocusedSAT diagnostic engine (bit-exact with focused_sat_diagnostic.cpp).
-// policy: 0 = fixed (period=12), 1 = evolved (32-entry compiled table)
 NMD_API int32_t nmd_focused_sat_v1(
     const int32_t* signed_clauses,
     int32_t variables,

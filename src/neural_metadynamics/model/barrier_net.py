@@ -6,7 +6,6 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch import Tensor
 
 
@@ -22,6 +21,8 @@ class BarrierPrediction:
     amplitude: Tensor  # [B]
     lifetime: Tensor  # [B]
     jump_fraction: Tensor  # [B] in [0, 1]
+    success_logit: Tensor  # [B] predicted probability of post-intervention solve
+    return_risk_logit: Tensor  # [B] predicted probability of returning without memory
 
 
 class BarrierGeometryNet(nn.Module):
@@ -36,6 +37,7 @@ class BarrierGeometryNet(nn.Module):
         *,
         num_radii: int = 4,
         candidate_scalar_dim: int = 6,
+        global_context_dim: int = 4,
         hidden: int = 64,
         rank: int = 2,
         min_width: float = 0.03,
@@ -46,6 +48,7 @@ class BarrierGeometryNet(nn.Module):
     ) -> None:
         super().__init__()
         self.num_radii = num_radii
+        self.global_context_dim = global_context_dim
         self.rank = rank
         self.min_width = min_width
         self.max_width = max_width
@@ -53,7 +56,6 @@ class BarrierGeometryNet(nn.Module):
         self.min_lifetime = min_lifetime
         self.max_lifetime = max_lifetime
 
-        # Radial profile encoder: per-radius features (delta_E, radius, slope, proj_distort) -> 4
         self.radial_mlp = nn.Sequential(
             nn.Linear(4, hidden),
             nn.SiLU(),
@@ -64,7 +66,6 @@ class BarrierGeometryNet(nn.Module):
             nn.SiLU(),
             nn.Linear(hidden, hidden),
         )
-        # 2 permutation-equivariant DeepSets / Set-Attention blocks
         self.set_q1 = nn.Linear(hidden, hidden)
         self.set_k1 = nn.Linear(hidden, hidden)
         self.set_v1 = nn.Linear(hidden, hidden)
@@ -76,36 +77,60 @@ class BarrierGeometryNet(nn.Module):
         self.rad_head = nn.Linear(hidden, num_radii)
         self.basis_head = nn.Linear(hidden, rank)
         self.global_head = nn.Sequential(
-            nn.Linear(hidden * 2, hidden),
+            nn.Linear(hidden * 2 + global_context_dim, hidden),
             nn.SiLU(),
-            nn.Linear(hidden, 1 + rank + 3),  # write_logit, rank widths, amplitude, lifetime, jump_frac
+            # write_logit, rank widths, amplitude, lifetime, jump_frac, success_logit, return_risk_logit
+            nn.Linear(hidden, 1 + rank + 5),
         )
 
     def forward(
         self,
         radial_features: Tensor,
         candidate_scalars: Tensor,
+        *,
+        global_context: Tensor | None = None,
+        cand_mask: Tensor | None = None,
     ) -> BarrierPrediction:
         """
         radial_features: [B, M_dir, R, 4]
         candidate_scalars: [B, M_dir, candidate_scalar_dim]
+        global_context: optional [B, global_context_dim] (rem_work_frac, active_records, grad_rms, stag_steps)
+        cand_mask: optional [B, M_dir] bool (True = evaluated valid candidate)
         """
+        bsz, m_dir, _, _ = radial_features.shape
         r_h = self.radial_mlp(radial_features).mean(dim=2)  # [B, M_dir, H]
-        h = self.cand_encoder(torch.cat([r_h, candidate_scalars], dim=-1))  # [B, M_dir, H]
+        h = self.cand_encoder(torch.cat([r_h, candidate_scalars], dim=-1))
 
-        # Set self-attention (strictly permutation equivariant)
         h_n = self.set_ln1(h)
         q, k, v = self.set_q1(h_n), self.set_k1(h_n), self.set_v1(h_n)
         scale = q.shape[-1] ** -0.5
-        attn = torch.softmax(torch.matmul(q, k.transpose(-2, -1)) * scale, dim=-1)
+        scores = torch.matmul(q, k.transpose(-2, -1)) * scale
+        if cand_mask is not None:
+            scores = scores.masked_fill(~cand_mask.unsqueeze(1), -1e9)
+        attn = torch.softmax(scores, dim=-1)
         h = h + torch.matmul(attn, v)
         h = h + self.set_mlp1(self.set_ln2(h))
 
         dir_logits = self.dir_head(h).squeeze(-1)  # [B, M_dir]
         rad_logits = self.rad_head(h)  # [B, M_dir, R]
         basis_w = self.basis_head(h)  # [B, M_dir, rank]
+        if cand_mask is not None:
+            dir_logits = dir_logits.masked_fill(~cand_mask, -1e9)
+            basis_w = basis_w * cand_mask.to(dtype=basis_w.dtype).unsqueeze(-1)
+            mask_f = cand_mask.to(dtype=h.dtype).unsqueeze(-1)
+            denom = mask_f.sum(dim=1).clamp(min=1.0)
+            mean_pool = (h * mask_f).sum(dim=1) / denom
+            max_pool = h.masked_fill(~cand_mask.unsqueeze(-1), -1e9).max(dim=1).values
+        else:
+            mean_pool = h.mean(dim=1)
+            max_pool = h.max(dim=1).values
 
-        pooled = torch.cat([h.mean(dim=1), h.max(dim=1).values], dim=-1)  # [B, 2H]
+        if global_context is None:
+            g_ctx = torch.zeros((bsz, self.global_context_dim), device=h.device, dtype=h.dtype)
+        else:
+            g_ctx = global_context.to(device=h.device, dtype=h.dtype)
+
+        pooled = torch.cat([mean_pool, max_pool, g_ctx], dim=-1)
         g_out = self.global_head(pooled)
         write_logit = g_out[:, 0]
         raw_widths = g_out[:, 1 : 1 + self.rank]
@@ -115,6 +140,8 @@ class BarrierGeometryNet(nn.Module):
             g_out[:, 2 + self.rank]
         )
         jump_fraction = torch.sigmoid(g_out[:, 3 + self.rank])
+        success_logit = g_out[:, 4 + self.rank]
+        return_risk_logit = g_out[:, 5 + self.rank]
 
         return BarrierPrediction(
             direction_logits=dir_logits,
@@ -125,6 +152,8 @@ class BarrierGeometryNet(nn.Module):
             amplitude=amplitude,
             lifetime=lifetime,
             jump_fraction=jump_fraction,
+            success_logit=success_logit,
+            return_risk_logit=return_risk_logit,
         )
 
     @staticmethod
@@ -133,15 +162,18 @@ class BarrierGeometryNet(nn.Module):
         basis_weights: Tensor,
         widths: Tensor,
     ) -> Tensor:
-        """Map basis directions [B, M_dir, D] + weights [B, M_dir, r] + widths [B, r] -> L [B, D, r]."""
+        """Map basis directions [B, M_dir, D] + weights [B, M_dir, r] + widths [B, r] -> L [B, D, r].
+
+        Safely handles rank-deficient combinations by zeroing degenerate orthogonalized columns.
+        """
         raw_cols = torch.einsum("bmd,bmr->bdr", basis_directions, basis_weights)  # [B, D, r]
-        # Gram-Schmidt orthogonalization per batch element (differentiable, rank r <= 4)
         cols: list[Tensor] = []
         for idx in range(raw_cols.shape[-1]):
             v = raw_cols[:, :, idx]
             for prev in cols:
                 v = v - (v * prev).sum(dim=-1, keepdim=True) * prev
-            v = F.normalize(v, dim=-1, eps=1e-6)
-            cols.append(v)
+            norm = v.norm(dim=-1, keepdim=True)
+            v_unit = torch.where(norm > 1e-5, v / norm.clamp(min=1e-5), torch.zeros_like(v))
+            cols.append(v_unit)
         q_mat = torch.stack(cols, dim=-1)  # [B, D, r]
         return q_mat / widths.unsqueeze(1).clamp(min=1e-4)

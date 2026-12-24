@@ -3,9 +3,9 @@ requires = ["setuptools>=75", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "neural-metadynamics"
-version = "0.1.0"
-description = "Neural Metadynamics: Learning Nonlocal Barrier Geometry for Adaptive Energy-Based Reasoning"
+name = "hill-or-jump"
+version = "0.2.0"
+description = "Escape or Memory? Separating nonlocal barrier crossing from persistent landscape reshaping in learned-energy planning."
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Andrei-Anton Iancu" }]
@@ -19,13 +19,14 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/iancuuandrei/neural-metadynamics"
-Issues = "https://github.com/iancuuandrei/neural-metadynamics/issues"
+Repository = "https://github.com/iancuuandrei/hill-or-jump"
+Issues = "https://github.com/iancuuandrei/hill-or-jump/issues"
 
 [project.optional-dependencies]
 evolution = ["cma>=4.0"]
-research = ["matplotlib>=3.9"]
-colab = ["matplotlib>=3.9", "cma>=4.0"]
+research = ["matplotlib>=3.9", "huggingface-hub>=0.26"]
+ogbench = ["ogbench>=1.0"]
+colab = ["matplotlib>=3.9", "cma>=4.0", "huggingface-hub>=0.26"]
 dev = [
     "pytest>=8.3",
     "ruff>=0.9",
@@ -35,14 +36,8 @@ dev = [
 ]
 
 [project.scripts]
+hoj = "neural_metadynamics.cli:main"
 nmd = "neural_metadynamics.cli:main"
-nmd-generate = "neural_metadynamics.cli:main_generate"
-nmd-train = "neural_metadynamics.cli:main_train"
-nmd-eval = "neural_metadynamics.cli:main_eval"
-nmd-clone = "neural_metadynamics.cli:main_clone"
-nmd-evolve = "neural_metadynamics.cli:main_evolve"
-nmd-sat = "neural_metadynamics.cli:main_sat"
-nmd-report = "neural_metadynamics.cli:main_report"
 
 [tool.setuptools.packages.find]
 where = ["src"]

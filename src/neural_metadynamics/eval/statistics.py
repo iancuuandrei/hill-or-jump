@@ -1,7 +1,8 @@
-"""Paired stratified scene-group bootstrap, Holm-Bonferroni correction, and RMST statistics."""
+"""Paired stratified scene-group bootstrap, exact McNemar/sign test, Holm-Bonferroni, and RMST."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -18,7 +19,24 @@ class ContrastSummary:
     ci_low: float
     ci_high: float
     p_raw: float
+    p_exact_sign: float
     p_holm: float
+    n_groups: int
+    n_pos: int
+    n_neg: int
+
+
+def exact_paired_sign_pvalue(deltas: NDArray[np.float64], tol: float = 1e-12) -> tuple[float, int, int]:
+    """Exact two-sided paired sign / McNemar binomial p-value (safe on small or degenerate binary samples)."""
+    n_pos = int(np.sum(deltas > tol))
+    n_neg = int(np.sum(deltas < -tol))
+    n_disc = n_pos + n_neg
+    if n_disc == 0:
+        return 1.0, 0, 0
+    k = min(n_pos, n_neg)
+    # Exact two-sided binomial tail 2 * sum_{i=0..k} C(n, i) * 2^-n
+    tail = sum(math.comb(n_disc, i) for i in range(k + 1)) * (0.5**n_disc)
+    return min(1.0, 2.0 * tail), n_pos, n_neg
 
 
 def holm_bonferroni(raw_pvalues: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -53,7 +71,11 @@ def evaluate_paired_contrasts(
     seed: int = 20261224,
     backend: BackendMode = "auto",
 ) -> list[ContrastSummary]:
-    """Compute paired bootstrap 95% CIs, two-sided bootstrap p-values, and Holm-Bonferroni p_H."""
+    """Compute paired bootstrap 95% CIs, exact paired sign p-values, and conservative Holm p_H.
+
+    Guards against degenerate bootstrap p-values on small/binary samples by taking the conservative
+    maximum of the centered bootstrap p-value and the exact two-sided paired sign test before Holm.
+    """
     obs, reps = paired_bootstrap(
         paired_deltas, stratum_offsets, replicates=replicates, seed=seed, backend=backend
     )
@@ -61,10 +83,20 @@ def evaluate_paired_contrasts(
     ci_lo = np.quantile(reps, 0.025, axis=0)
     ci_hi = np.quantile(reps, 0.975, axis=0)
     raw_p = np.zeros(m, dtype=np.float64)
+    exact_p = np.zeros(m, dtype=np.float64)
+    pos_counts: list[int] = []
+    neg_counts: list[int] = []
+
     for c in range(m):
-        # Centered two-sided bootstrap p-value under H0: delta = 0
         centered = reps[:, c] - obs[c]
-        raw_p[c] = (1.0 + float(np.sum(np.abs(centered) >= abs(obs[c])))) / float(replicates + 1)
+        boot_p = (1.0 + float(np.sum(np.abs(centered) >= abs(obs[c])))) / float(replicates + 1)
+        ep, np_, nn_ = exact_paired_sign_pvalue(paired_deltas[:, c])
+        exact_p[c] = ep
+        pos_counts.append(np_)
+        neg_counts.append(nn_)
+        # Conservative p-value prevents degenerate bootstrap p=0.0001 on 3 discordant binary pairs!
+        raw_p[c] = max(boot_p, ep) if (np_ + nn_) < 30 else boot_p
+
     p_holm = holm_bonferroni(raw_p)
 
     return [
@@ -74,7 +106,11 @@ def evaluate_paired_contrasts(
             ci_low=float(ci_lo[c]),
             ci_high=float(ci_hi[c]),
             p_raw=float(raw_p[c]),
+            p_exact_sign=float(exact_p[c]),
             p_holm=float(p_holm[c]),
+            n_groups=int(paired_deltas.shape[0]),
+            n_pos=pos_counts[c],
+            n_neg=neg_counts[c],
         )
         for c in range(m)
     ]

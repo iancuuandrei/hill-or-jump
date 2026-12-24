@@ -104,12 +104,49 @@ def seg_seg_dist(
     return math.sqrt(max(0.0, d2))
 
 
+def seg_aabb_dist(
+    ax: float, ay: float, bx: float, by: float,
+    xmin: float, ymin: float, xmax: float, ymax: float,
+) -> float:
+    if (xmin <= ax <= xmax and ymin <= ay <= ymax) or (xmin <= bx <= xmax and ymin <= by <= ymax):
+        return 0.0
+    t0, t1 = 0.0, 1.0
+    dx, dy = bx - ax, by - ay
+    for p, q in ((-dx, ax - xmin), (dx, xmax - ax), (-dy, ay - ymin), (dy, ymax - ay)):
+        if p == 0.0:
+            if q < 0.0:
+                break
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    break
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    break
+                if r < t1:
+                    t1 = r
+    else:
+        return 0.0
+    return min(
+        seg_seg_dist(ax, ay, bx, by, xmin, ymin, xmax, ymin),
+        seg_seg_dist(ax, ay, bx, by, xmax, ymin, xmax, ymax),
+        seg_seg_dist(ax, ay, bx, by, xmax, ymax, xmin, ymax),
+        seg_seg_dist(ax, ay, bx, by, xmin, ymax, xmin, ymin),
+    )
+
+
 def verify_paths_python(
     paths: NDArray[np.float64],
     obstacles: NDArray[np.float64],
     obstacle_counts: NDArray[np.int32],
     bounds: NDArray[np.float64],
     robot_radii: NDArray[np.float64],
+    *,
+    frame_angles: NDArray[np.float64] | None = None,
+    clearance_eps: float = 0.0,
 ) -> tuple[NDArray[np.uint8], NDArray[np.float64], NDArray[np.int32], NDArray[np.int32]]:
     batch, points, _ = paths.shape
     status = np.zeros(batch, dtype=np.uint8)
@@ -123,6 +160,10 @@ def verify_paths_python(
         ymin = float(bounds[b, 1]) + rr
         xmax = float(bounds[b, 2]) - rr
         ymax = float(bounds[b, 3]) - rr
+        ang = float(frame_angles[b]) if frame_angles is not None else 0.0
+        has_rot = abs(ang) > 1e-15
+        ca = math.cos(ang) if has_rot else 1.0
+        sa = math.sin(ang) if has_rot else 0.0
         n_obs = int(obstacle_counts[b])
         best = math.inf
         ws = -1
@@ -130,9 +171,14 @@ def verify_paths_python(
         for s in range(points - 1):
             ax, ay = float(paths[b, s, 0]), float(paths[b, s, 1])
             bx, by = float(paths[b, s + 1, 0]), float(paths[b, s + 1, 1])
+            if has_rot:
+                lax, lay = ca * ax + sa * ay, -sa * ax + ca * ay
+                lbx, lby = ca * bx + sa * by, -sa * bx + ca * by
+            else:
+                lax, lay, lbx, lby = ax, ay, bx, by
             seg_c = min(
-                ax - xmin, xmax - ax, ay - ymin, ymax - ay,
-                bx - xmin, xmax - bx, by - ymin, ymax - by,
+                lax - xmin, xmax - lax, lay - ymin, ymax - lay,
+                lbx - xmin, xmax - lbx, lby - ymin, ymax - lby,
             )
             seg_o = -1
             for j in range(n_obs):
@@ -149,8 +195,58 @@ def verify_paths_python(
         min_c[b] = best
         worst_seg[b] = ws
         worst_obs[b] = wo
-        status[b] = 1 if best > 0.0 else 0
+        status[b] = 1 if best > clearance_eps else 0
     return status, min_c, worst_seg, worst_obs
+
+
+def verify_paths_box_python(
+    paths: NDArray[np.float64],
+    boxes: NDArray[np.float64],
+    box_counts: NDArray[np.int32],
+    bounds: NDArray[np.float64],
+    robot_radii: NDArray[np.float64],
+    *,
+    clearance_eps: float = 0.0,
+) -> tuple[NDArray[np.uint8], NDArray[np.float64], NDArray[np.int32], NDArray[np.int32]]:
+    batch, points, _ = paths.shape
+    status = np.zeros(batch, dtype=np.uint8)
+    min_c = np.zeros(batch, dtype=np.float64)
+    worst_seg = np.full(batch, -1, dtype=np.int32)
+    worst_box = np.full(batch, -1, dtype=np.int32)
+    for b in range(batch):
+        rr = float(robot_radii[b])
+        xmin = float(bounds[b, 0]) + rr
+        ymin = float(bounds[b, 1]) + rr
+        xmax = float(bounds[b, 2]) - rr
+        ymax = float(bounds[b, 3]) - rr
+        nb = int(box_counts[b])
+        best = math.inf
+        ws = -1
+        wb = -1
+        for s in range(points - 1):
+            ax, ay = float(paths[b, s, 0]), float(paths[b, s, 1])
+            bx, by = float(paths[b, s + 1, 0]), float(paths[b, s + 1, 1])
+            seg_c = min(
+                ax - xmin, xmax - ax, ay - ymin, ymax - ay,
+                bx - xmin, xmax - bx, by - ymin, ymax - by,
+            )
+            seg_b = -1
+            for j in range(nb):
+                b0, b1, b2, b3 = boxes[b, j]
+                d = seg_aabb_dist(ax, ay, bx, by, float(b0), float(b1), float(b2), float(b3))
+                c = d - rr
+                if c < seg_c:
+                    seg_c = c
+                    seg_b = j
+            if seg_c < best:
+                best = seg_c
+                ws = s
+                wb = seg_b
+        min_c[b] = best
+        worst_seg[b] = ws
+        worst_box[b] = wb
+        status[b] = 1 if best > clearance_eps else 0
+    return status, min_c, worst_seg, worst_box
 
 
 def _arm_fk(

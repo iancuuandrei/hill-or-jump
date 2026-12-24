@@ -1,4 +1,4 @@
-# Mathematical Model — `neural-metadynamics`
+# Mathematical Model — `hill-or-jump`
 
 ## 1. Nonlocal barrier geometry
 
@@ -24,7 +24,7 @@ x_1=1+\tfrac1D W_{-1}\!\big(-\alpha De^{-D}\big),\quad x_2=1+\tfrac1D W_{0}\!\bi
 
 Every flow started in $(0,u_2)$ converges to $u_1<b$, although $u=0$ is strictly unstable.
 
-**(iv) (No local rule suffices.)** Let a rule choose a $C^1$ bias $V$, with $V'(0)=0$ and $(E+V)''(0)<0$, from the germ of $E$ at a stationary point $0$. Then some $\tilde E$ with the same germ makes $\tilde E+V$ have a local minimum at some $u>0$ before a new barrier.
+**(iv) (No uniform one-shot local rule suffices on $E_b$.)** Let a rule choose a $C^1$ bias $V$, with $V'(0)=0$ and $(E+V)''(0)<0$, from the germ of $E$ at a stationary point $0$. Then some $\tilde E$ with the same germ makes $\tilde E+V$ have a local minimum at some $u>0$ before a new barrier.
 
 **Proof.**
 - **(i)** Expand $E_b=\frac\kappa2(u^2-u^4/b^2+\dots)$.
@@ -69,6 +69,7 @@ For $V_t(z)=\sum_ja_j(t)e^{-q_j/2}$, with $\Lambda_j=L_jL_j^\top$, $\delta_j=z-\
 **(a)** $\;\mathrm{index}(\mu_j)=\#\{\text{eigenvalues of }aL^\top H^{-1}L\text{ exceeding }1\}\le r$.
 - *Rank one* ($aLL^\top=\beta vv^\top$, $\|v\|=1$): index $1$ iff $\beta>\beta_c:=1/(v^\top H^{-1}v)$, and never more. Also $\beta_c\le v^\top Hv$, with equality iff $v$ is an eigenvector.
 - *Isotropic* ($\Lambda=I/\sigma^2$): every eigenvalue shifts by $-a/\sigma^2$, so the index is $\#\{\lambda_i<a/\sigma^2\}$ and may exceed 1.
+- *Localized low-rank corollary* ($\Lambda = L L^\top + \sigma_\perp^{-2} I$): setting $H' = H - a \sigma_\perp^{-2} I$ (nonsingular), Haynsworth inertia additivity yields $n_-(H_{\rm new}) = n_-(H') + n_-(I_r - a L^\top (H')^{-1} L) \le n_-(H') + r$. Hence pure low-rank ridges ($\sigma_\perp^{-2}=0$, the default in `AnisotropicMemoryBank`) guarantee $n_-(H_{\rm new}) \le r$ strictly, whereas localized hills require $a < \sigma_\perp^2 \lambda_{\min}(H)$ to avoid elevating the Morse index above $r$.
 
 **(b)** A rank-1 hill creates no transverse force: $P_\perp\nabla F(\mu+uv)=P_\perp\nabla F_{t^-}(\mu+uv)$ for all $a,u$. Leakage comes only from $h_\perp=P_\perp Hv$. For $\beta\ge\beta_c$, the lowest eigenpair $(\mu_1,w)$ satisfies
 
@@ -181,7 +182,7 @@ where $\langle\cdot\rangle$ averages under density $\propto e^{\bar F/T}$. Start
 \sigma_{\max}=\frac{R}{\sqrt{2\ln\frac{\beta(w+\zeta)}{kw}}}
 ```
 
-If $\sigma\le\sigma_{\max}$, a transverse equilibrium remains in $(0,w]$. If $\sigma>\sigma_{\max}$ and $\sigma\ge(w+\zeta)/\sqrt3$, none remains in $[0,w]$ and the hill pushes the path out of the corridor. A hill therefore both escapes (Thm 1.1) and preserves the corridor only in the window
+If $\sigma\le\sigma_{\max}$, a transverse equilibrium remains in $(0,w]$. If $\sigma>\sigma_{\max}$, the hill pushes the path out of the corridor. A hill therefore both escapes (Thm 1.1) and preserves the corridor only in the window
 
 ```math
 \rho_c(\alpha)\,b<\sigma\le\sigma_{\max}
@@ -235,7 +236,7 @@ It is unimodal for $s>(2q)^{-1/2}$, with peak at $s^2=3/(2q)$ ($s\approx0.968$).
 
 **Proof.** Differentiate twice; $\kappa'(s)\propto s(3-2qs^2)e^{-qs^2}$. For a symmetric $2\times2$ matrix the top eigenvector has its larger component on the larger diagonal entry. ∎
 
-**Check.** I re-simulated the single-closed-gate scenes with the analytic energy (20,000 scenes per set, offsets included):
+**Check.** Monte Carlo verification over 20,000 analytic single-closed-gate scenes per set (offsets included):
 
 | Scenes | `λ_max` = closed gate | `λ_max` hill, σ = 14 cm | `λ_min` hill |
 |---|---:|---:|---:|
@@ -268,13 +269,15 @@ Let $\kappa_1,\dots,\kappa_d>0$ and $E^{(i)}(z)=E_b(z_i;\kappa_i)+\sum_{j\ne i}\
 y_\gamma=\gamma y+(1-\gamma)(\bar m+\epsilon),\quad \mathcal L=\mathbb E\big\|\nabla E_\theta(x,y_\gamma)-\lambda(1-\gamma)(\bar m+\epsilon-y)\big\|^2+\beta_{\rm CL}\,\mathbb E\Big[-\log\tfrac{e^{-E_\theta(x,y^+_\gamma)}}{e^{-E_\theta(x,y^+_\gamma)}+\sum_{j\le J}e^{-E_\theta(x,y^-_{\gamma,j})}}\Big]
 ```
 
-EMS uses $\bar m=0$; the centring is our addition (Prop. 4.4).
+EMS uses $\bar m=0$; the centring is our addition (Prop. 4.4). Note that `src/neural_metadynamics/losses/eqm_loss.py` uses the algebraically equivalent reversed-$\gamma$ orientation ($\gamma \mapsto 1-\gamma$, so $\gamma=0$ is clean $y$ and $\gamma=1$ is noise $\epsilon$, with target $\lambda \gamma (\epsilon - y)$).
 
 ### Proposition 4.1 (Conservativeness)
 
 If $E_\theta\in C^2$ (SiLU/GELU/softplus, not ReLU), $F_\theta=-\nabla E_\theta$ has a symmetric Jacobian, the $n$-dimensional form of $\nabla\times F=0$, and $\oint F_\theta\cdot d\ell=0$ on every closed loop. On $\mathbb T^6$ the second property is strictly stronger: a constant field $d\theta_1$ is curl-free but has circulation $2\pi$. Exactness there needs $E_\theta$ single-valued, e.g. a function of $(\sin q,\cos q)$. With joint limits or multi-turn joints, use $\mathbb R^{K\times6}$ instead. *Proof:* equality of mixed partials and the fundamental theorem of calculus. ∎
 
-### Proposition 4.2 (What the EqM term learns)
+### Proposition 4.2 (What the EqM term learns — citing EqM appendix & CEqM `2611.36846`)
+
+Parts (1)–(3) recap and formalize results established in the EqM appendix (`arXiv:2510.02300`, posterior-mean form and $f^*(y_i)=0$) and Conservative Equilibrium Matching (`CEqM`, `arXiv:2611.36846`, Sec. IV, non-integrability and irreducible Helmholtz residual) in our trajectory-planning notation:
 
 1. The target equals $\lambda(y_\gamma-y)$ identically. So the population-optimal unconstrained field is $f^*(z)=\lambda\,(z-\mathcal D(z))$ with $\mathcal D(z)=\mathbb E[y\mid y_\gamma=z]$, a noise-blind denoiser.
 2. $f^*$ is a gradient for one datum, but generally **not** for several: averaging over $\gamma$ with $z$-dependent weights breaks symmetry.

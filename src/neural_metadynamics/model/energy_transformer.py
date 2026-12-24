@@ -1,23 +1,53 @@
-"""Smooth SE(2)-invariant Energy Transformer with global and compact-support local attention."""
+"""Smooth C^infty SE(2)-invariant Energy Transformer with factored cross-attention & scene caching.
+
+Key properties:
+- Strictly C^infty compact-support transition chi(g/R) for local_bump mode (zero Hessian jump at
+  contact g=0 and cutoff g=R, exact zero outside R for certified Geometric Twins).
+- Algebraically exact elimination of 5D [B, H, T, M, D] relative-value tensors.
+- Shared `encode_scene()` / `energy_from_context()` avoiding redundant obstacle encoding across
+  EqM positives, EMS negatives, and inference probes.
+- Preserves model/input dtype (FP32 production, exact FP64 for Twins & Hessian audits).
+- Masked attention in ArmEnergyTransformer eliminating obstacle-padding leakage.
+"""
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Literal, cast
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch import Tensor
 
 AttentionMode = Literal["global", "local_bump"]
 
 
+def _smooth_psi(u: Tensor) -> Tensor:
+    """Standard C^infty transition building block: exp(-1/u) for u > 0, strictly 0 for u <= 0."""
+    pos = u > 1e-6
+    safe_u = torch.where(pos, u, torch.ones_like(u))
+    val = torch.exp(-1.0 / safe_u)
+    return torch.where(pos, val, torch.zeros_like(u))
+
+
+def smooth_compact_transition(u: Tensor) -> Tensor:
+    """Strictly C^infty compact-support cutoff: 1 for u <= 0, 0 for u >= 1, C^infty everywhere.
+
+    chi(u) = psi(1 - u) / (psi(1 - u) + psi(u)) where psi(x) = exp(-1/x) for x > 0 else 0.
+    All derivatives of every order vanish at BOTH u = 0 and u = 1!
+    """
+    p_in = _smooth_psi(1.0 - u)
+    p_out = _smooth_psi(u)
+    denom = p_in + p_out
+    safe_denom = torch.where(denom > 0.0, denom, torch.ones_like(denom))
+    return torch.where(u <= 0.0, torch.ones_like(u), torch.where(u >= 1.0, torch.zeros_like(u), p_in / safe_denom))
+
+
 def smooth_compact_bump(t: Tensor) -> Tensor:
-    """C^infty compact-support bump: exp(-t / (1 - t)) for 0 <= t < 1, strictly 0 for t >= 1."""
-    clamped = t.clamp(min=0.0, max=1.0 - 1e-6)
-    inside = t < (1.0 - 1e-6)
-    val = torch.exp(-clamped / (1.0 - clamped))
-    return torch.where(inside, val, torch.zeros_like(val))
+    """Backward-compatible alias mapping u in [0, 1] via C^infty compact-support transition."""
+    return smooth_compact_transition(t)
 
 
 def canonical_trajectory_tokens(z: Tensor) -> tuple[Tensor, Tensor]:
@@ -29,20 +59,21 @@ def canonical_trajectory_tokens(z: Tensor) -> tuple[Tensor, Tensor]:
     device, dtype = z.device, z.dtype
     alphas = torch.linspace(1.0 / (k + 1), k / (k + 1), k, device=device, dtype=dtype)
     base_x = -1.0 + 2.0 * alphas
-    base = torch.stack([base_x, torch.zeros_like(base_x)], dim=-1)[None, :, :]  # [1, K, 2]
+    zeros_k = torch.zeros_like(base_x)
+    base = torch.stack([base_x, zeros_k], dim=-1)[None, :, :]  # [1, K, 2]
     interior = base + z  # [B, K, 2]
-    start = torch.tensor([-1.0, 0.0], device=device, dtype=dtype).view(1, 1, 2).expand(bsz, 1, 2)
-    goal = torch.tensor([1.0, 0.0], device=device, dtype=dtype).view(1, 1, 2).expand(bsz, 1, 2)
+    ones_11 = torch.ones((bsz, 1, 1), device=device, dtype=dtype)
+    zeros_11 = torch.zeros((bsz, 1, 1), device=device, dtype=dtype)
+    start = torch.cat([-ones_11, zeros_11], dim=-1)
+    goal = torch.cat([ones_11, zeros_11], dim=-1)
     path = torch.cat([start, interior, goal], dim=1)  # [B, P, 2], P = K + 2
     p = k + 2
 
-    # Displacements
     seg_vec = path[:, 1:] - path[:, :-1]  # [B, P-1, 2]
-    seg_len = torch.sqrt((seg_vec * seg_vec).sum(dim=-1, keepdim=True) + 1e-6)  # [B, P-1, 1]
+    seg_len = torch.sqrt((seg_vec * seg_vec).sum(dim=-1, keepdim=True) + 1e-6)
     seg_dir = seg_vec / seg_len
-    seg_mid = 0.5 * (path[:, 1:] + path[:, :-1])  # [B, P-1, 2]
+    seg_mid = 0.5 * (path[:, 1:] + path[:, :-1])
 
-    # Waypoint features [B, P, 12]
     prev_disp = torch.cat([torch.zeros_like(seg_vec[:, :1]), seg_vec], dim=1)
     next_disp = torch.cat([seg_vec, torch.zeros_like(seg_vec[:, :1])], dim=1)
     second_diff = next_disp - prev_disp
@@ -54,9 +85,8 @@ def canonical_trajectory_tokens(z: Tensor) -> tuple[Tensor, Tensor]:
     is_seg = torch.zeros((bsz, p, 1), device=device, dtype=dtype)
     wp_feats = torch.cat(
         [path, prev_disp, next_disp, second_diff, pos_idx, is_start, is_goal, is_seg], dim=-1
-    )  # 2+2+2+2+1+1+1+1 = 12
+    )
 
-    # Segment features [B, P-1, 12]
     prev_dir = torch.cat([seg_dir[:, :1], seg_dir[:, :-1]], dim=1)
     next_dir = torch.cat([seg_dir[:, 1:], seg_dir[:, -1:]], dim=1)
     turn = next_dir - prev_dir
@@ -65,7 +95,7 @@ def canonical_trajectory_tokens(z: Tensor) -> tuple[Tensor, Tensor]:
     ones_1 = torch.ones((bsz, p - 1, 1), device=device, dtype=dtype)
     seg_feats = torch.cat(
         [seg_mid, seg_vec, seg_dir, turn, seg_len, seg_pos, zeros_1, ones_1], dim=-1
-    )  # 2+2+2+2+1+1+1+1 = 12
+    )
 
     tokens = torch.cat([wp_feats, seg_feats], dim=1)  # [B, 2P-1, 12]
     anchors = torch.cat([path, seg_mid], dim=1)  # [B, 2P-1, 2]
@@ -73,13 +103,16 @@ def canonical_trajectory_tokens(z: Tensor) -> tuple[Tensor, Tensor]:
 
 
 def canonical_obstacle_tokens(
-    obstacles: Tensor, *, anchors_per_capsule: int = 3
+    obstacles: Tensor,
+    *,
+    anchors_per_capsule: int = 7,
+    local_only: bool = False,
 ) -> tuple[Tensor, Tensor]:
     """Build unoriented, endpoint-order-invariant obstacle tokens [B, N*A, 8] and anchors [B, N*A, 2].
 
-    obstacles: [B, N, 5] in canonical coordinates (ax, ay, bx, by, r).
-    Uses symmetric quadratic moments (ux^2, uy^2, ux*uy) instead of sorted endpoints so swapping
-    (a, b) leaves every token strictly unchanged without discontinuities.
+    When `local_only=True` (certified `local_bump` mode), tokens encode ONLY local primitive
+    geometry (anchor point, radius, unoriented axis), omitting global midpoint and full capsule
+    length so modifying a remote endpoint outside R cannot leak into nearby tokens.
     """
     a = obstacles[..., :2]  # [B, N, 2]
     b = obstacles[..., 2:4]
@@ -87,32 +120,51 @@ def canonical_obstacle_tokens(
     mid = 0.5 * (a + b)
     diff = b - a
     length = torch.sqrt((diff * diff).sum(dim=-1, keepdim=True) + 1e-6)
-    u = diff / length  # unit axis (up to sign)
-    # Symmetric unoriented axis tensor: ux^2 - uy^2, 2*ux*uy (invariant under u -> -u!)
+    u = diff / length
     axis_cos2 = u[..., 0:1].square() - u[..., 1:2].square()
     axis_sin2 = 2.0 * u[..., 0:1] * u[..., 1:2]
 
     if anchors_per_capsule <= 1:
-        anchor_pts = mid.unsqueeze(2)  # [B, N, 1, 2]
+        anchor_pts = mid.unsqueeze(2)
     else:
         ts = torch.linspace(0.0, 1.0, anchors_per_capsule, device=obstacles.device, dtype=obstacles.dtype)
-        # [B, N, A, 2]
         anchor_pts = a.unsqueeze(2) + ts.view(1, 1, -1, 1) * diff.unsqueeze(2)
 
     a_cnt = anchor_pts.shape[2]
-    mid_exp = mid.unsqueeze(2).expand(-1, -1, a_cnt, -1)
     r_exp = r.unsqueeze(2).expand(-1, -1, a_cnt, -1)
-    len_exp = length.unsqueeze(2).expand(-1, -1, a_cnt, -1)
     c2_exp = axis_cos2.unsqueeze(2).expand(-1, -1, a_cnt, -1)
     s2_exp = axis_sin2.unsqueeze(2).expand(-1, -1, a_cnt, -1)
-    # 2 (anchor) + 2 (mid) + 1 (r) + 1 (len) + 2 (unoriented axis) = 8
-    feats = torch.cat([anchor_pts, mid_exp, r_exp, len_exp, c2_exp, s2_exp], dim=-1)
+
+    if local_only:
+        zeros2 = torch.zeros_like(anchor_pts)
+        zeros1 = torch.zeros_like(r_exp)
+        feats = torch.cat([anchor_pts, zeros2, r_exp, zeros1, c2_exp, s2_exp], dim=-1)
+    else:
+        mid_exp = mid.unsqueeze(2).expand(-1, -1, a_cnt, -1)
+        len_exp = length.unsqueeze(2).expand(-1, -1, a_cnt, -1)
+        feats = torch.cat([anchor_pts, mid_exp, r_exp, len_exp, c2_exp, s2_exp], dim=-1)
+
     bsz, n_obs = obstacles.shape[0], obstacles.shape[1]
     return feats.reshape(bsz, n_obs * a_cnt, 8), anchor_pts.reshape(bsz, n_obs * a_cnt, 2)
 
 
+@dataclass(slots=True)
+class SceneContext:
+    """Precomputed per-scene obstacle embeddings and per-block K/V projections.
+
+    During training, stays attached to the autograd graph so gradients flow into obstacle encoders.
+    During frozen inference, detached once and reused across all descent steps and nonlocal probes.
+    """
+
+    obs_anchors: Tensor  # [B, M, 2]
+    obs_radii: Tensor  # [B, M, 1]
+    obs_mask: Tensor  # [B, M] bool
+    block_k: tuple[Tensor, ...]  # L tensors of [B, H, M, D]
+    block_v: tuple[Tensor, ...]  # L tensors of [B, H, M, D]
+
+
 class ExplicitSelfAttention(nn.Module):
-    """Explicit matmul + softmax attention preserving exact PyTorch double-backward & HVP."""
+    """Explicit matmul + softmax attention preserving exact double-backward & HVP."""
 
     def __init__(self, width: int, heads: int) -> None:
         super().__init__()
@@ -124,7 +176,8 @@ class ExplicitSelfAttention(nn.Module):
         self.qkv = nn.Linear(width, 3 * width)
         self.proj = nn.Linear(width, width)
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor, key_mask: Tensor | None = None) -> Tensor:
+        """x: [B, T, W], optional key_mask: [B, T] bool (True = valid token)."""
         bsz, seq, _ = x.shape
         qkv = self.qkv(x).view(bsz, seq, 3, self.heads, self.head_dim)
         q = qkv[:, :, 0].transpose(1, 2)  # [B, H, T, D]
@@ -132,13 +185,20 @@ class ExplicitSelfAttention(nn.Module):
         v = qkv[:, :, 2].transpose(1, 2)
         scale = 1.0 / math.sqrt(self.head_dim)
         scores = torch.matmul(q, k.transpose(-2, -1)) * scale
+        if key_mask is not None:
+            scores = scores.masked_fill(~key_mask.view(bsz, 1, 1, seq), -1e9)
         attn = torch.softmax(scores, dim=-1)
         out = torch.matmul(attn, v).transpose(1, 2).reshape(bsz, seq, self.width)
         return cast(Tensor, self.proj(out))
 
 
 class RelativeObstacleCrossAttention(nn.Module):
-    """Trajectory-to-obstacle cross-attention with relative geometry & optional compact-support bump."""
+    """Factored relative obstacle cross-attention with zero 5D tensor materialization.
+
+    Uses exact algebraic factoring:
+        O_{bht} = (A V)_{bht} + W_{2h} (sum_m A_{bhtm} U_{btm}) + b_{2h} (sum_m A_{bhtm})
+    preserving exact gradients, HVPs, null-token semantics, and compact-support Twins isolation.
+    """
 
     def __init__(
         self,
@@ -146,7 +206,8 @@ class RelativeObstacleCrossAttention(nn.Module):
         heads: int,
         *,
         attention_mode: AttentionMode = "global",
-        support_radius: float = 0.20,
+        support_radius: float = 0.18,
+        robot_radius: float = 0.025,
     ) -> None:
         super().__init__()
         if width % heads != 0:
@@ -154,125 +215,131 @@ class RelativeObstacleCrossAttention(nn.Module):
         self.width = width
         self.heads = heads
         self.head_dim = width // heads
+        self.rel_hidden = max(16, width // 2)
         self.attention_mode = attention_mode
         self.support_radius = support_radius
+        self.robot_radius = robot_radius
 
         self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, width)
-        self.v_proj = nn.Linear(width, width)
+        self.kv_proj = nn.Linear(width, 2 * width)
         self.rel_bias = nn.Sequential(
-            nn.Linear(4, width // 2),
+            nn.Linear(4, self.rel_hidden),
             nn.SiLU(),
-            nn.Linear(width // 2, heads),
+            nn.Linear(self.rel_hidden, heads),
         )
         self.rel_val = nn.Sequential(
-            nn.Linear(4, width // 2),
+            nn.Linear(4, self.rel_hidden),
             nn.SiLU(),
-            nn.Linear(width // 2, width),
+            nn.Linear(self.rel_hidden, width),
         )
         self.proj = nn.Linear(width, width)
 
-    def forward(
+    def project_kv(self, obs_h: Tensor) -> tuple[Tensor, Tensor]:
+        """Precompute obstacle K and V [B, H, M, D] once per scene."""
+        bsz, m_len, _ = obs_h.shape
+        kv = self.kv_proj(obs_h).view(bsz, m_len, 2, self.heads, self.head_dim)
+        k = kv[:, :, 0].transpose(1, 2)  # [B, H, M, D]
+        v = kv[:, :, 1].transpose(1, 2)
+        return k, v
+
+    def forward_with_kv(
         self,
-        traj_h: Tensor,
-        traj_anchors: Tensor,
-        obs_h: Tensor,
-        obs_anchors: Tensor,
-        obs_radii: Tensor,
-        obs_mask: Tensor,
+        traj_h: Tensor,  # [B, C, T, W]
+        k: Tensor,  # [B, H, M, D]
+        v: Tensor,  # [B, H, M, D]
+        rel_feat: Tensor,  # [B, C*T, M, 4]
+        bump: Tensor | None,  # [B, 1, C*T, M] or None
+        obs_mask: Tensor,  # [B, M] bool
     ) -> Tensor:
-        """
-        traj_h: [B, T, W], traj_anchors: [B, T, 2]
-        obs_h: [B, M, W], obs_anchors: [B, M, 2], obs_radii: [B, M, 1], obs_mask: [B, M] (True=valid)
-        """
-        bsz, t_len, _ = traj_h.shape
-        m_len = obs_h.shape[1]
+        bsz, c_cnt, t_len, _ = traj_h.shape
+        ct = c_cnt * t_len
+        m_len = k.shape[2]
+        flat_h = traj_h.reshape(bsz, ct, self.width)
 
-        # Relative geometry: [B, T, M, 4] -> (dx, dy, dist, signed_gap)
-        delta = traj_anchors.unsqueeze(2) - obs_anchors.unsqueeze(1)  # [B, T, M, 2]
-        dist_sq = (delta * delta).sum(dim=-1, keepdim=True)  # [B, T, M, 1]
-        dist = torch.sqrt(dist_sq + 1e-6)
-        signed_gap = dist - obs_radii.unsqueeze(1)  # [B, T, M, 1]
-        rel_feat = torch.cat([delta, dist, signed_gap], dim=-1)  # [B, T, M, 4]
-
-        q = self.q_proj(traj_h).view(bsz, t_len, self.heads, self.head_dim).transpose(1, 2)
-        k = self.k_proj(obs_h).view(bsz, m_len, self.heads, self.head_dim).transpose(1, 2)
-        v = self.v_proj(obs_h).view(bsz, m_len, self.heads, self.head_dim).transpose(1, 2)
-
+        q = self.q_proj(flat_h).view(bsz, ct, self.heads, self.head_dim).transpose(1, 2)  # [B, H, CT, D]
         scale = 1.0 / math.sqrt(self.head_dim)
-        logits = torch.matmul(q, k.transpose(-2, -1)) * scale  # [B, H, T, M]
-        bias = self.rel_bias(rel_feat).permute(0, 3, 1, 2)  # [B, H, T, M]
+        logits = torch.matmul(q, k.transpose(-2, -1)) * scale  # [B, H, CT, M]
+        bias = self.rel_bias(rel_feat).permute(0, 3, 1, 2)  # [B, H, CT, M]
         scores = logits + bias
 
         mask_f = obs_mask.to(dtype=traj_h.dtype).view(bsz, 1, 1, m_len)
-        rv = self.rel_val(rel_feat).view(bsz, t_len, m_len, self.heads, self.head_dim)
-        rv = rv.permute(0, 3, 1, 2, 4)  # [B, H, T, M, D]
-        v_eff = v.unsqueeze(2) + rv  # [B, H, T, M, D]
-
         if self.attention_mode == "local_bump":
-            # Smooth compact-support bump with fixed null-token denominator (strict zero outside R).
-            # Distance measured from capsule surface (clamped >= 0) so radius-inflated obstacles vanish outside R.
-            eff_gap = torch.clamp(signed_gap.squeeze(-1), min=0.0)  # [B, T, M]
-            t_norm = (eff_gap / self.support_radius).square()  # [B, T, M]
-            bump = smooth_compact_bump(t_norm).unsqueeze(1) * mask_f  # [B, 1, T, M]
-            # Clip scores safely so exp never overflows while preserving C^infty smoothness
-            w_raw = bump * torch.exp(scores.clamp(min=-20.0, max=20.0))
-            attn = w_raw / (1.0 + w_raw.sum(dim=-1, keepdim=True))  # [B, H, T, M]
+            assert bump is not None
+            # Smooth C^infty score bounding + exact compact-support bump with fixed null denominator
+            bounded = 20.0 * torch.tanh(scores / 20.0)
+            w_raw = bump * torch.exp(bounded)
+            attn = w_raw / (1.0 + w_raw.sum(dim=-1, keepdim=True))  # [B, H, CT, M]
         else:
-            # Global attention with fixed null-token option when all obstacles are masked
-            neg_inf = torch.full_like(scores, -1e9)
-            masked_scores = torch.where(obs_mask.view(bsz, 1, 1, m_len), scores, neg_inf)
-            zero_null = torch.zeros((bsz, self.heads, t_len, 1), device=scores.device, dtype=scores.dtype)
-            cat_scores = torch.cat([masked_scores, zero_null], dim=-1)
+            masked_scores = scores.masked_fill(~obs_mask.view(bsz, 1, 1, m_len), -1e9)
+            cat_scores = F.pad(masked_scores, (0, 1), value=0.0)
             attn = torch.softmax(cat_scores, dim=-1)[..., :-1] * mask_f
 
-        out = (attn.unsqueeze(-1) * v_eff).sum(dim=3)  # [B, H, T, D]
-        out = out.transpose(1, 2).reshape(bsz, t_len, self.width)
+        # Factored relative value contraction (ZERO 5D tensor materialization!)
+        u_rel = self.rel_val[1](self.rel_val[0](rel_feat))  # [B, CT, M, U]
+        u_dim = u_rel.shape[-1]
+        pooled = torch.bmm(
+            attn.transpose(1, 2).reshape(bsz * ct, self.heads, m_len),
+            u_rel.reshape(bsz * ct, m_len, u_dim),
+        ).view(bsz, ct, self.heads, u_dim)
+        lin2 = cast(nn.Linear, self.rel_val[2])
+        rel_out = torch.einsum(
+            "bthu,hdu->bhtd", pooled, lin2.weight.view(self.heads, self.head_dim, u_dim)
+        )
+        bias_out = attn.sum(dim=-1, keepdim=True) * lin2.bias.view(1, self.heads, 1, self.head_dim)
+
+        out = torch.matmul(attn, v) + rel_out + bias_out  # [B, H, CT, D]
+        out = out.transpose(1, 2).reshape(bsz, c_cnt, t_len, self.width)
         return cast(Tensor, self.proj(out))
 
 
 class EnergyTransformerBlock(nn.Module):
-    """Pre-LN smooth Transformer block with self-attention, relative obstacle cross-attn, and SiLU MLP."""
+    """Pre-LN smooth Transformer block with self-attention, factored cross-attn, and SiLU MLP."""
 
     def __init__(
         self,
         width: int,
         heads: int,
-        mlp_mult: float = 2.667,
+        ff_mult: float = 3.0,
         *,
         attention_mode: AttentionMode = "global",
-        support_radius: float = 0.20,
+        support_radius: float = 0.18,
+        robot_radius: float = 0.025,
     ) -> None:
         super().__init__()
         self.ln1 = nn.LayerNorm(width)
         self.self_attn = ExplicitSelfAttention(width, heads)
         self.ln2 = nn.LayerNorm(width)
         self.cross_attn = RelativeObstacleCrossAttention(
-            width, heads, attention_mode=attention_mode, support_radius=support_radius
+            width,
+            heads,
+            attention_mode=attention_mode,
+            support_radius=support_radius,
+            robot_radius=robot_radius,
         )
         self.ln3 = nn.LayerNorm(width)
-        hidden = int(round(width * mlp_mult))
+        # Hardware-friendly multiple of 8
+        hidden = max(16, int(round(width * ff_mult / 8.0)) * 8)
         self.mlp = nn.Sequential(
             nn.Linear(width, hidden),
             nn.SiLU(),
             nn.Linear(hidden, width),
         )
 
-    def forward(
+    def forward_with_kv(
         self,
-        traj_h: Tensor,
-        traj_anchors: Tensor,
-        obs_h: Tensor,
-        obs_anchors: Tensor,
-        obs_radii: Tensor,
+        traj_h: Tensor,  # [B, C, T, W]
+        k: Tensor,
+        v: Tensor,
+        rel_feat: Tensor,
+        bump: Tensor | None,
         obs_mask: Tensor,
     ) -> Tensor:
-        traj_h = traj_h + cast(Tensor, self.self_attn(self.ln1(traj_h)))
-        traj_h = traj_h + cast(
-            Tensor,
-            self.cross_attn(
-                self.ln2(traj_h), traj_anchors, obs_h, obs_anchors, obs_radii, obs_mask
-            ),
+        bsz, c_cnt, t_len, width = traj_h.shape
+        flat_sa = traj_h.reshape(bsz * c_cnt, t_len, width)
+        flat_sa = flat_sa + cast(Tensor, self.self_attn(self.ln1(flat_sa)))
+        traj_h = flat_sa.view(bsz, c_cnt, t_len, width)
+        traj_h = traj_h + self.cross_attn.forward_with_kv(
+            self.ln2(traj_h), k, v, rel_feat, bump, obs_mask
         )
         traj_h = traj_h + cast(Tensor, self.mlp(self.ln3(traj_h)))
         return traj_h
@@ -281,26 +348,30 @@ class EnergyTransformerBlock(nn.Module):
 class EnergyTransformer(nn.Module):
     """Explicit scalar Energy Transformer E_theta(x, z) trained via Equilibrium Matching (EqM/EMS).
 
-    Strictly enforces FP32 execution for exact double-backward and HVP fidelity.
+    Preserves model/input dtype (FP32 for production, FP64 when `.double()` for certified audits).
     """
 
     def __init__(
         self,
         *,
-        width: int = 96,
+        width: int = 128,
         layers: int = 4,
         heads: int = 4,
+        ff_mult: float = 3.0,
         out_dim: int = 32,
         attention_mode: AttentionMode = "global",
-        support_radius: float = 0.20,
-        anchors_per_capsule: int = 3,
+        support_radius: float = 0.18,
+        robot_radius: float = 0.025,
+        anchors_per_capsule: int = 7,
     ) -> None:
         super().__init__()
         self.width = width
         self.layers = layers
         self.heads = heads
+        self.ff_mult = ff_mult
         self.attention_mode = attention_mode
         self.support_radius = support_radius
+        self.robot_radius = robot_radius
         self.anchors_per_capsule = anchors_per_capsule
 
         self.traj_embed = nn.Sequential(
@@ -318,8 +389,10 @@ class EnergyTransformer(nn.Module):
                 EnergyTransformerBlock(
                     width,
                     heads,
+                    ff_mult=ff_mult,
                     attention_mode=attention_mode,
                     support_radius=support_radius,
+                    robot_radius=robot_radius,
                 )
                 for _ in range(layers)
             ]
@@ -327,65 +400,107 @@ class EnergyTransformer(nn.Module):
         self.final_ln = nn.LayerNorm(width)
         self.energy_head = nn.Linear(width, out_dim)
 
-    def forward(self, obstacles: Tensor, obstacle_mask: Tensor, z: Tensor) -> Tensor:
-        """Return scalar energy [B] in FP32.
+    def encode_scene(self, obstacles: Tensor, obstacle_mask: Tensor) -> SceneContext:
+        """Encode obstacle tokens and per-block K/V projections ONCE per scene."""
+        target_dtype = self.energy_head.weight.dtype
+        obs_t = obstacles.to(dtype=target_dtype)
+        local_only = self.attention_mode == "local_bump"
+        obs_in, obs_anchors = canonical_obstacle_tokens(
+            obs_t, anchors_per_capsule=self.anchors_per_capsule, local_only=local_only
+        )
+        a_cnt = self.anchors_per_capsule
+        bsz = obs_t.shape[0]
+        obs_mask_exp = obstacle_mask.unsqueeze(-1).expand(-1, -1, a_cnt).reshape(bsz, -1)
+        obs_radii_exp = (
+            obs_t[..., 4:5].unsqueeze(2).expand(-1, -1, a_cnt, -1).reshape(bsz, -1, 1)
+        )
+        obs_h = self.obs_embed(obs_in)
+        ks: list[Tensor] = []
+        vs: list[Tensor] = []
+        for blk in self.blocks:
+            block = cast(EnergyTransformerBlock, blk)
+            k, v = block.cross_attn.project_kv(obs_h)
+            ks.append(k)
+            vs.append(v)
+        return SceneContext(
+            obs_anchors=obs_anchors,
+            obs_radii=obs_radii_exp,
+            obs_mask=obs_mask_exp,
+            block_k=tuple(ks),
+            block_v=tuple(vs),
+        )
 
-        obstacles: [B, N, 5] in canonical frame.
-        obstacle_mask: [B, N] bool (True = active obstacle).
-        z: [B, K, 2] interior straight-line residuals in canonical frame.
-        """
-        with torch.autocast(device_type=z.device.type, enabled=False):
-            z_f = z.float()
-            obs_f = obstacles.float()
-            traj_in, traj_anchors = canonical_trajectory_tokens(z_f)
-            obs_in, obs_anchors = canonical_obstacle_tokens(
-                obs_f, anchors_per_capsule=self.anchors_per_capsule
-            )
-            a_cnt = self.anchors_per_capsule
-            obs_mask_exp = (
-                obstacle_mask.unsqueeze(-1).expand(-1, -1, a_cnt).reshape(z.shape[0], -1)
-            )
-            obs_radii_exp = (
-                obs_f[..., 4:5]
-                .unsqueeze(2)
-                .expand(-1, -1, a_cnt, -1)
-                .reshape(z.shape[0], -1, 1)
-            )
+    def energy_from_context(self, ctx: SceneContext, z_cands: Tensor) -> Tensor:
+        """Evaluate [B, C, K, 2] candidate trajectories against a shared SceneContext -> [B, C]."""
+        with torch.autocast(device_type=z_cands.device.type, enabled=False):
+            target_dtype = self.energy_head.weight.dtype
+            bsz, c_cnt, k_pts, d_coord = z_cands.shape
+            z_flat = z_cands.to(dtype=target_dtype).reshape(bsz * c_cnt, k_pts, d_coord)
+            traj_in, traj_anchors = canonical_trajectory_tokens(z_flat)
+            t_len = traj_in.shape[1]
+            ct = c_cnt * t_len
 
-            traj_h = self.traj_embed(traj_in)
-            obs_h = self.obs_embed(obs_in)
-            for block in self.blocks:
-                traj_h = block(
-                    traj_h, traj_anchors, obs_h, obs_anchors, obs_radii_exp, obs_mask_exp
-                )
-            h_out = self.energy_head(self.final_ln(traj_h))  # [B, 2P-1, out_dim]
-            # Mean over token axis so energy magnitude stays consistent across K in {8, 16, 32}
+            traj_h = self.traj_embed(traj_in).view(bsz, c_cnt, t_len, self.width)
+            ta = traj_anchors.view(bsz, ct, 2)  # [B, CT, 2]
+
+            # Compute relative geometry & compact bump ONCE outside the layer loop!
+            delta = ta.unsqueeze(2) - ctx.obs_anchors.unsqueeze(1)  # [B, CT, M, 2]
+            dist = torch.sqrt((delta * delta).sum(dim=-1, keepdim=True) + 1e-6)
+            signed_gap = dist - (ctx.obs_radii.unsqueeze(1) + self.robot_radius)
+            rel_feat = torch.cat([delta, dist, signed_gap], dim=-1)  # [B, CT, M, 4]
+
+            bump: Tensor | None = None
+            if self.attention_mode == "local_bump":
+                mask_f = ctx.obs_mask.to(dtype=target_dtype).view(bsz, 1, 1, -1)
+                u_norm = signed_gap.squeeze(-1) / self.support_radius  # [B, CT, M]
+                bump = smooth_compact_transition(u_norm).unsqueeze(1) * mask_f  # [B, 1, CT, M]
+
+            for blk, k_b, v_b in zip(self.blocks, ctx.block_k, ctx.block_v, strict=True):
+                block = cast(EnergyTransformerBlock, blk)
+                traj_h = block.forward_with_kv(traj_h, k_b, v_b, rel_feat, bump, ctx.obs_mask)
+
+            h_out = self.energy_head(self.final_ln(traj_h))  # [B, C, T, out_dim]
             return cast(Tensor, 0.5 * h_out.square().sum(dim=-1).mean(dim=-1))
+
+    def forward(self, obstacles: Tensor, obstacle_mask: Tensor, z: Tensor) -> Tensor:
+        """Return scalar energy [B] in model dtype (FP32 production, FP64 audit)."""
+        with torch.autocast(device_type=z.device.type, enabled=False):
+            ctx = self.encode_scene(obstacles, obstacle_mask)
+            return self.energy_from_context(ctx, z.unsqueeze(1))[:, 0]
 
     def forward_candidates(
         self, obstacles: Tensor, obstacle_mask: Tensor, z_cands: Tensor
     ) -> Tensor:
         """Evaluate [B, J, K, 2] candidate trajectories against shared scene obstacles -> [B, J]."""
-        bsz, j_cnt, k, d = z_cands.shape
-        n_obs = obstacles.shape[1]
-        obs_rep = obstacles.unsqueeze(1).expand(bsz, j_cnt, n_obs, 5).reshape(bsz * j_cnt, n_obs, 5)
-        mask_rep = obstacle_mask.unsqueeze(1).expand(bsz, j_cnt, n_obs).reshape(bsz * j_cnt, n_obs)
-        e = self.forward(obs_rep, mask_rep, z_cands.reshape(bsz * j_cnt, k, d))
-        return e.view(bsz, j_cnt)
+        with torch.autocast(device_type=z_cands.device.type, enabled=False):
+            ctx = self.encode_scene(obstacles, obstacle_mask)
+            return self.energy_from_context(ctx, z_cands)
 
 
 class ArmEnergyTransformer(nn.Module):
-    """Smooth explicit scalar Energy Transformer for 6-DOF planar articulated arm trajectories."""
+    """Smooth explicit scalar Energy Transformer for 6-DOF planar articulated arm trajectories.
 
-    def __init__(self, *, width: int = 96, layers: int = 4, heads: int = 4, out_dim: int = 32) -> None:
+    Strictly masks padded obstacle tokens inside attention so padding count never affects energy.
+    """
+
+    def __init__(
+        self,
+        *,
+        width: int = 128,
+        layers: int = 4,
+        heads: int = 4,
+        ff_mult: float = 2.0,
+        out_dim: int = 32,
+    ) -> None:
         super().__init__()
         self.q_embed = nn.Sequential(nn.Linear(19, width), nn.SiLU(), nn.Linear(width, width))
         self.obs_embed = nn.Sequential(nn.Linear(8, width), nn.SiLU(), nn.Linear(width, width))
         self.blocks = nn.ModuleList([ExplicitSelfAttention(width, heads) for _ in range(layers)])
         self.lns = nn.ModuleList([nn.LayerNorm(width) for _ in range(layers)])
+        hidden = max(16, int(round(width * ff_mult / 8.0)) * 8)
         self.mlps = nn.ModuleList(
             [
-                nn.Sequential(nn.LayerNorm(width), nn.Linear(width, width * 2), nn.SiLU(), nn.Linear(width * 2, width))
+                nn.Sequential(nn.LayerNorm(width), nn.Linear(width, hidden), nn.SiLU(), nn.Linear(hidden, width))
                 for _ in range(layers)
             ]
         )
@@ -402,21 +517,27 @@ class ArmEnergyTransformer(nn.Module):
     ) -> Tensor:
         """z_q: [B, K, 6] joint-space residual from straight-line joint interpolation."""
         with torch.autocast(device_type=z_q.device.type, enabled=False):
-            z_f = z_q.float()
+            target_dtype = self.head.weight.dtype
+            z_f = z_q.to(dtype=target_dtype)
+            sq = start_q.to(dtype=target_dtype)
+            gq = goal_q.to(dtype=target_dtype)
             bsz, k, _ = z_f.shape
-            alphas = torch.linspace(1.0 / (k + 1), k / (k + 1), k, device=z_f.device, dtype=z_f.dtype)
-            base = start_q.float().unsqueeze(1) + alphas.view(1, k, 1) * (goal_q - start_q).float().unsqueeze(1)
-            q_full = torch.cat([start_q.float().unsqueeze(1), base + z_f, goal_q.float().unsqueeze(1)], dim=1)
+            alphas = torch.linspace(1.0 / (k + 1), k / (k + 1), k, device=z_f.device, dtype=target_dtype)
+            base = sq.unsqueeze(1) + alphas.view(1, k, 1) * (gq - sq).unsqueeze(1)
+            q_full = torch.cat([sq.unsqueeze(1), base + z_f, gq.unsqueeze(1)], dim=1)
             dq_prev = torch.cat([torch.zeros_like(q_full[:, :1]), q_full[:, 1:] - q_full[:, :-1]], dim=1)
             dq_next = torch.cat([q_full[:, 1:] - q_full[:, :-1], torch.zeros_like(q_full[:, :1])], dim=1)
-            pos = torch.linspace(-1.0, 1.0, k + 2, device=z_f.device, dtype=z_f.dtype).view(1, k + 2, 1).expand(bsz, k + 2, 1)
-            q_feat = torch.cat([q_full / math.pi, dq_prev, dq_next, pos], dim=-1)  # 6+6+6+1=19
+            pos = torch.linspace(-1.0, 1.0, k + 2, device=z_f.device, dtype=target_dtype).view(1, k + 2, 1).expand(bsz, k + 2, 1)
+            q_feat = torch.cat([q_full / math.pi, dq_prev, dq_next, pos], dim=-1)
             h_q = self.q_embed(q_feat)
-            obs_in, _ = canonical_obstacle_tokens(obstacles.float(), anchors_per_capsule=1)
-            h_o = self.obs_embed(obs_in) * obstacle_mask.float().unsqueeze(-1)
+            obs_in, _ = canonical_obstacle_tokens(obstacles.to(dtype=target_dtype), anchors_per_capsule=1)
+            h_o = self.obs_embed(obs_in) * obstacle_mask.to(dtype=target_dtype).unsqueeze(-1)
             h = torch.cat([h_q, h_o], dim=1)
+            # Strict attention mask: all trajectory tokens valid, padded obstacle tokens masked (-inf)
+            q_valid = torch.ones((bsz, k + 2), device=z_f.device, dtype=torch.bool)
+            full_mask = torch.cat([q_valid, obstacle_mask], dim=1)
             for ln, attn, mlp in zip(self.lns, self.blocks, self.mlps, strict=True):
-                h = h + attn(ln(h))
+                h = h + attn(ln(h), key_mask=full_mask)
                 h = h + mlp(h)
             out = self.head(self.final_ln(h[:, : k + 2]))
             return cast(Tensor, 0.5 * out.square().sum(dim=-1).mean(dim=-1))

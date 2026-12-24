@@ -1,7 +1,7 @@
 # Claim Audit and Preregistration
 
-**Working title:** *Escape or Memory? Separating Barrier Crossing from Persistent Bias in Learned-Energy Planning*
-**Status:** PREREGISTERED at commit `<hash>`, `<date>`. Test split locked.
+**Working title:** *Hill-or-Jump: Separating Nonlocal Barrier Crossing from Persistent Landscape Reshaping in Learned-Energy Planning*
+**Status:** PRE-LOCK DRAFT (lock commit SHA & date prior to running confirmatory `configs/paper.yaml` test splits on Colab).
 
 Tags: `[PROVED]` derived and numerically checked; `[TO-TEST-PRIMARY]` confirmatory; `[SECONDARY]` exploratory or supporting; `[OUT-OF-SCOPE]` must not be claimed.
 
@@ -24,8 +24,8 @@ Tags: `[PROVED]` derived and numerically checked; `[TO-TEST-PRIMARY]` confirmato
 ## C. Primary hypotheses
 | ID | Hypothesis | Contrast | Confirmed when |
 |---|---|---|---|
-| H1 | Persistent bias helps after escape | Keep − Erase, return-eligible, `test_ood`, pooled over both crossing generators | Holm-adjusted CI > 0, estimate ≥ 5 pp, positive in at least 4 of 5 seeds |
-| H2 | Nonlocal probing helps escape | Probe-and-Jump − best of B1–B4, all `test_ood` scenes, Budget A at `C*` | Same rule |
+| H1 | Persistent bias helps after escape | Keep − Erase, return-eligible, `test_ood`, pooled over both crossing generators | Holm-adjusted CI > 0, estimate ≥ 5 pp, positive in all 3 energy seeds (or ≥ 4/5 if extended to 5 seeds prior to lock) |
+| H2 | Nonlocal probing helps escape | Probe-and-Jump − best of frozen baselines, all `test_ood` scenes, matched oracle work | Holm-adjusted CI > 0, estimate ≥ 3 pp, positive across seeds |
 
 H1 and H2 are independent. Neither implies the other.
 

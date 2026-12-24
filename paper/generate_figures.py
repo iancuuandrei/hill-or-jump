@@ -95,26 +95,33 @@ def generate_fig1_nonlocal_barrier_phase(out_dir: Path) -> None:
 
 
 def generate_fig2_from_smoke_json(smoke_json: Path, out_dir: Path) -> None:
-    """Figure 2: Archived 9-arm matched-work solve rate & RMST from smoke_summary.json."""
+    """Figure 2: Archived matched-work solve rate from smoke_summary.json (schema v1 or v2)."""
     if not smoke_json.exists():
         return
     data = json.loads(smoke_json.read_text(encoding="utf-8"))
-    arms = list(data["learned_eqm_arms"].keys())
-    sr_eqm = [100.0 * data["learned_eqm_arms"][a]["solve_rate"] for a in arms]
-    sr_ana = [100.0 * data["analytic_arms"][a]["solve_rate"] for a in arms]
+    if "benchmarks" in data:
+        eqm_map = data["benchmarks"]["learned_eqm"]
+        ana_map = data["benchmarks"]["analytic"]
+    else:
+        eqm_map = data["learned_eqm_arms"]
+        ana_map = data["analytic_arms"]
+
+    arms = list(eqm_map.keys())
+    sr_eqm = [100.0 * eqm_map[a]["solve_rate"] for a in arms]
+    sr_ana = [100.0 * ana_map[a]["solve_rate"] for a in arms]
 
     x = np.arange(len(arms))
     w = 0.38
-    fig, ax = plt.subplots(figsize=(10.5, 4.2), constrained_layout=True)
+    fig, ax = plt.subplots(figsize=(11.5, 4.4), constrained_layout=True)
     ax.bar(x - w / 2, sr_eqm, width=w, color="#1f77b4", label="Learned EqM EnergyTransformer")
     ax.bar(x + w / 2, sr_ana, width=w, color="#ff7f0e", label="Analytic Compact-Support Control")
     ax.set_xticks(x)
-    ax.set_xticklabels([a.replace("_", "\n") for a in arms], fontsize=8)
+    ax.set_xticklabels([a.replace("_", "\n") for a in arms], fontsize=7.5)
     ax.set_ylabel("Verified Solve Rate (%)")
     ax.set_ylim(0, 105)
+    preset = data.get("preset", "smoke")
     ax.set_title(
-        f"Matched Oracle-Work Smoke Benchmark ({data.get('device', 'cpu')}, "
-        f"native C++20={data.get('native_cpp20', False)})"
+        f"Matched Oracle-Work Verification ({preset}, device={data.get('device', 'cpu')})"
     )
     ax.legend(frameon=False)
     ax.grid(axis="y", alpha=0.25)

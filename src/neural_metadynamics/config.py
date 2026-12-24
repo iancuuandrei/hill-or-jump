@@ -1,0 +1,139 @@
+"""Strict versioned YAML configuration loader unifying smoke, dev, and paper presets."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from neural_metadynamics.envs.families import canonical_family_name
+from neural_metadynamics.inference.solvers import SolverArm, canonical_arm_name
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentConfig:
+    """Validated top-level experiment specification loaded directly from configs/*.yaml."""
+
+    preset: str
+    seed: int
+    device: str
+    config_sha256: str
+    train_families: tuple[str, ...]
+    ood_families: tuple[str, ...]
+    waypoints: int
+    robot_radius: float
+    clearance_eps: float
+    train_roots: int
+    validation_roots: int
+    test_roots_per_family: int
+    demonstrations_per_root: int
+    # Energy model
+    energy_width: int
+    energy_layers: int
+    energy_heads: int
+    energy_ff_mult: float
+    energy_attention_mode: str
+    energy_support_radius: float
+    energy_batch_size: int
+    energy_microbatch_size: int
+    energy_updates: int
+    energy_lr: float
+    energy_ema: float
+    energy_negatives: int
+    energy_seeds: tuple[int, ...]
+    # Benchmark & cloning
+    methods: tuple[SolverArm, ...]
+    oracle_work_budget: float
+    lanczos_steps: int
+    probe_radii: tuple[float, ...]
+    memory_capacity: int
+    cloning_screening_roots: int
+    cloning_post_work: float
+    # Evolution & stats
+    evo_population: int
+    evo_generations: int
+    bootstrap_replicates: int
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+def load_experiment_config(path: Path) -> ExperimentConfig:
+    """Load and validate a YAML preset from configs/{smoke,dev,paper}.yaml."""
+    text = path.read_text(encoding="utf-8")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    raw = yaml.safe_load(text)
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid YAML root in {path}")
+    if int(raw.get("schema_version", 0)) != 1:
+        raise ValueError(f"Unsupported schema_version in {path}: {raw.get('schema_version')}")
+
+    sc = raw.get("scene", {})
+    en = raw.get("energy", {})
+    bm = raw.get("benchmark", {})
+    cl = raw.get("cloning", {})
+    ev = raw.get("evolution", {})
+    st = raw.get("statistics", {})
+
+    train_fams = tuple(canonical_family_name(f) for f in sc.get("train_families", ["narrow", "deceptive", "asymmetric"]))
+    ood_fams = tuple(canonical_family_name(f) for f in sc.get("ood_families", ["u_trap", "nested", "twins"]))
+    raw_methods = bm.get(
+        "methods",
+        [
+            "ems_gd",
+            "ems_nag",
+            "ems_ula",
+            "ems_restarts",
+            "event_triggered_heavy_ball",
+            "probe_and_jump",
+            "isotropic_metadynamics",
+            "explicit_tabu",
+            "heuristic_anisotropic",
+            "neural_metadynamics",
+        ],
+    )
+    methods = tuple(canonical_arm_name(m) for m in raw_methods)
+
+    bs = int(en.get("batch_size", 32))
+    mbs = int(en.get("microbatch_size", min(32, bs)))
+
+    return ExperimentConfig(
+        preset=str(raw.get("preset", path.stem)),
+        seed=int(raw.get("seed", 1702)),
+        device=str(raw.get("device", "cuda")),
+        config_sha256=digest,
+        train_families=train_fams,
+        ood_families=ood_fams,
+        waypoints=int(sc.get("waypoints", 8)),
+        robot_radius=float(sc.get("robot_radius", 0.025)),
+        clearance_eps=float(sc.get("clearance_epsilon", 1e-5)),
+        train_roots=int(sc.get("train_roots", 256)),
+        validation_roots=int(sc.get("validation_roots", 64)),
+        test_roots_per_family=int(sc.get("test_roots_per_family", sc.get("roots_per_family", 12))),
+        demonstrations_per_root=int(sc.get("demonstrations_per_root", 2)),
+        energy_width=int(en.get("width", 64)),
+        energy_layers=int(en.get("depth", 3)),
+        energy_heads=int(en.get("heads", 4)),
+        energy_ff_mult=float(en.get("ff_mult", 2.0)),
+        energy_attention_mode=str(en.get("attention_mode", "local_bump")),
+        energy_support_radius=float(sc.get("sensor_radius", 0.18)),
+        energy_batch_size=bs,
+        energy_microbatch_size=mbs,
+        energy_updates=int(en.get("updates", 600)),
+        energy_lr=float(en.get("lr", 2e-4)),
+        energy_ema=float(en.get("ema", 0.999)),
+        energy_negatives=int(en.get("negatives", 4)),
+        energy_seeds=tuple(int(s) for s in en.get("seeds", [11])),
+        methods=methods,
+        oracle_work_budget=float(bm.get("oracle_calls", 256)),
+        lanczos_steps=int(bm.get("lanczos_steps", 4)),
+        probe_radii=tuple(float(r) for r in bm.get("probe_radii", [0.04, 0.10, 0.22, 0.44])),
+        memory_capacity=int(bm.get("memory_capacity", 8)),
+        cloning_screening_roots=int(cl.get("screening_roots", 48)),
+        cloning_post_work=float(cl.get("return_horizon_calls", cl.get("post_crossing_calls", 96))),
+        evo_population=int(ev.get("population", 8)),
+        evo_generations=int(ev.get("generations", 6)),
+        bootstrap_replicates=int(st.get("bootstrap_replicates", 1000)),
+        raw=raw,
+    )

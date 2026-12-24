@@ -1,151 +1,179 @@
 <div align="center">
 
-# Neural Metadynamics
+# Hill-or-Jump
 
-**Escape or Memory? Learning Nonlocal Barrier Geometry and Separating Barrier Crossing from Persistent Bias in Energy-Based Reasoning**
+**Escape or Memory? Separating Nonlocal Barrier Crossing from Persistent Landscape Reshaping in Learned-Energy Planning**
 
-*8 FP64-certified mathematical theorems (`tests/test_theory.py`) · Zero-dependency C++20 + OpenMP engine (2D/6-DOF verifier, RRT-Connect, paired bootstrap, `FocusedSAT`) · Explicit-energy Equilibrium Matching (`EqM-E` / `EMS`) · 10 matched-budget inference arms & Crucial Cloning Test*
+*Zero-dependency C++20 + OpenMP geometry/RRT engine (ABI `0x20000`) · CUDA-Graph factored EqM+EMS `EnergyTransformer` (37× measured local speedup) · Certified L-BFGS 5-branch Crucial Cloning Test · External `OGBench PointMaze` exact-box adapter · 38 automated tests (incl. 8 FP64 theorem certificates)*
 
-[![CI](https://github.com/iancuuandrei/neural-metadynamics/actions/workflows/ci.yml/badge.svg)](https://github.com/iancuuandrei/neural-metadynamics/actions/workflows/ci.yml)
+[![CI](https://github.com/iancuuandrei/hill-or-jump/actions/workflows/ci.yml/badge.svg)](https://github.com/iancuuandrei/hill-or-jump/actions/workflows/ci.yml)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/iancuuandrei/hill-or-jump/blob/main/notebooks/colab_autopilot.ipynb)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![PyTorch 2.7+](https://img.shields.io/badge/PyTorch-2.7%2B-EE4C2C?logo=pytorch&logoColor=white)](pyproject.toml)
 [![C++20 + OpenMP](https://img.shields.io/badge/C%2B%2B20-OpenMP-00599C?logo=cplusplus&logoColor=white)](native/nmd_native.cpp)
+[![CUDA Graphs](https://img.shields.io/badge/CUDA-Graphs%20FP32-76B900?logo=nvidia&logoColor=white)](src/neural_metadynamics/training/energy.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f)](LICENSE)
 
 <p>
-  <a href="#core-research-question"><strong>Research Question</strong></a> &nbsp;&middot;&nbsp;
-  <a href="#verified-mathematical-results"><strong>Theory</strong></a> &nbsp;&middot;&nbsp;
-  <a href="#smoke-verification-rtx-5050-cuda--c20"><strong>Smoke Benchmark</strong></a> &nbsp;&middot;&nbsp;
-  <a href="#quickstart"><strong>Quickstart</strong></a> &nbsp;&middot;&nbsp;
-  <a href="docs/MATHEMATICAL_MODEL.md"><strong>Math Spec</strong></a> &nbsp;&middot;&nbsp;
-  <a href="paper/CLAIM_AUDIT.md"><strong>Claim Audit</strong></a> &nbsp;&middot;&nbsp;
-  <a href="https://colab.research.google.com/github/iancuuandrei/neural-metadynamics/blob/main/notebooks/00_colab_autopilot_e2e.ipynb"><strong>Run on Colab</strong></a>
+  <a href="#the-core-question"><strong>Core Question</strong></a> &nbsp;&middot;&nbsp;
+  <a href="#mathematical-foundations"><strong>Theory</strong></a> &nbsp;&middot;&nbsp;
+  <a href="#architecture--measured-performance"><strong>Architecture &amp; Speed</strong></a> &nbsp;&middot;&nbsp;
+  <a href="#causal-controls--audit-hardening"><strong>Causal Controls</strong></a> &nbsp;&middot;&nbsp;
+  <a href="#external-benchmark-ogbench-pointmaze"><strong>OGBench</strong></a> &nbsp;&middot;&nbsp;
+  <a href="#quickstart"><strong>Quickstart</strong></a>
 </p>
 
 </div>
 
 ---
 
-## Core Research Question
+## The Core Question
 
-Recent 2025–2026 energy-based reasoning and planning frameworks — **EBT** (`arXiv:2507.02092`), **EqM** (`arXiv:2510.02300`), **PaD** (`arXiv:2512.17846`), **EBR** (`arXiv:2611.08977`), **CRAM** (`arXiv:2611.17309`), and **EMS** (`arXiv:2612.07853`) — unify reasoning and planning as iterative descent on a **frozen** learned energy landscape $E_\theta(x, z)$. When descent stagnates in a spurious local minimum, standard inference relies on isotropic noise (`ULA`), momentum (`NAG`), or memoryless restarts.
+Recent energy-based planners and reasoners — **Equilibrium Matching** (`EqM`, `arXiv:2510.02300`), **Conservative Equilibrium Matching** (`CEqM`, `arXiv:2611.36846`), **Energy Minimization Search** (`EMS`, `arXiv:2612.07853`), and **Planning as Descent** (`PaD`, `arXiv:2512.17846`) — optimize candidate trajectories on a **frozen** learned energy $E_\theta(x, z)$. Separately, inference-time landscape-reshaping methods (`SHAPE`, `arXiv:2605.06868`; `MAPF`, `arXiv:2509.19672`; `METALICA`, `arXiv:2609.17823`; `MetaDiff`, `arXiv:2602.16634`) inject repulsive biases or metadynamics hills to escape local minima.
 
-This repository investigates a sharp, falsifiable question:
+Prior work conflates **two distinct mechanisms**. When an energy-based planner escapes a false trap, how much of the gain comes from:
 
-> **When energy-based inference stalls, should the solver move (nonlocal barrier probing + jump), reshape its own energy landscape persistently (anisotropic metadynamics), or combine both — and can we causally isolate escape from retention at strictly matched compute?**
+1. **Nonlocal Barrier Crossing (*Jump*, Hypothesis H2):** Probing beyond local curvature to jump out of a basin (`Probe-and-Jump`, `Learned Probe-and-Jump`), versus
+2. **Persistent Landscape Reshaping (*Hill*, Hypothesis H1):** Retaining an anisotropic low-rank bias $E_{\text{eff}}(x, z; t) = E_\theta(x, z) + B_t(z)$ *after* crossing so the planner does not recoil into previously failed traps (`Neural Metadynamics`)?
 
-We do **not** propose a competitive classical motion planner (RRT-Connect solves 2D scenes in milliseconds and certifies solvability offline). Continuous 16D trajectory planning (`8×2` free waypoints) and 6-DOF planar articulated arm C-space planning serve as exact, continuously verifiable testbeds where local traps, basin topology, and nonlocal barriers are mathematically controlled.
+`hill-or-jump` provides exact analytical escape bounds, certified information-barrier environments (`Geometric Twins`), a counterfactual 5-branch **Crucial Cloning Test**, and a matched-budget evaluation suite spanning 6 controlled continuous families, a 6-DOF planar arm, and external **`OGBench PointMaze`** (`Medium` / `Large` / `Giant`).
 
----
-
-## Verified Mathematical Results
-
-Every theorem and proposition in [`docs/MATHEMATICAL_MODEL.md`](docs/MATHEMATICAL_MODEL.md) is numerically certified in FP64 against PyTorch autograd and SciPy in [`tests/test_theory.py`](tests/test_theory.py) (8 tests, `0` skipped, mutation-tested):
-
-1. **Exact Nonlocal Escape Threshold & Spurious Interior Minimum (Theorem 1.1):** On the 3-jet-indistinguishable family $E_b(u) = \frac{\kappa}{2}u^2 e^{-u^2/b^2}$ with curvature-calibrated hill $V(u) = \alpha\kappa\sigma^2 e^{-u^2/(2\sigma^2)}$ ($\alpha > 1$, center curvature $(1-\alpha)\kappa < 0$), $F = E_b + V$ decreases strictly across $(0, b]$ iff
-   $$\frac{\sigma}{b} > \rho_c(\alpha) := \big[2(1 + D_\alpha)\big]^{-1/2}, \qquad D_\alpha = -W_{-1}\!\left(-\frac{1}{e\alpha}\right)$$
-   giving $\rho_c(1.5) = 0.3959761556$. Below $\rho_c(\alpha)$, destabilizing the origin creates a **spurious nondegenerate interior minimum** $u_1 \in (0, b)$ that re-traps the flow before the barrier.
-2. **Golden-Ratio Minimum-Height Hill (Corollary 1.2):** Over all $(\alpha, \sigma)$ eliminating the barrier on $(0, b]$, infimal hill height occurs at $\sigma/b = 1/(\sqrt{2}\varphi) \approx 0.4370$ ($\varphi = \frac{1+\sqrt{5}}{2}$), $\alpha = e^{\varphi-1}/\varphi \approx 1.1466$, height $\approx 1.1905 \cdot \Delta E$.
-3. **Anisotropic Morse Index, Leakage & Exact Valley Reduction (Theorems 1.4–1.5):** Depositing a rank-$r$ hill $V(z) = a e^{-\frac{1}{2}(z-\mu)^\top L L^\top (z-\mu)}$ at a nondegenerate minimum ($\nabla^2 F = H \succ 0$) shifts its Morse index to $\#\{\lambda_i(a L^\top H^{-1} L) > 1\} \le r$ (Haynsworth inertia), with exact multi-dimensional valley reduction recovering the 1D threshold even when the escape vector $v$ is not a Hessian eigenvector.
-4. **Recoil, 2-Cycles, Stochastic Log-Odds & Narrow-Passage Interference (Theorem 2):** Proves both when a memoryless impulse recoils or 2-cycles on nested traps (and how a retained hill raises escape log-odds $\frac{d}{da}\mathrm{logit}\,p_a > 0$) **and** the exact corridor width ceiling $\rho_c(\alpha)b < \sigma \le \sigma_{\max}$ beyond which an over-broad hill pushes trajectories out of narrow passages.
-5. **Stiff vs. Soft Mode Dichotomy & EqM Conservativeness (Propositions 3.1–3.2, 4.1–4.5):** Explains the 2D pilot paradox ($\lambda_{\max}$ vs. $\lambda_{\min}$), derives minimax limits of 3-jet-only selectors, proves the Helmholtz projection gap of scalar EqM energies, exact SE(2)-invariance requirements, and the exact exponential-tilt covariance $\to$ Doob $h$-transform (`-2T log q`) bridge.
-
-![Exact nonlocal barrier escape phase diagram](results/figures/fig1_nonlocal_barrier_phase.png)
+> **Epistemic status:** All mathematical derivations, numerical certificates, C++20/Python parity tests, GPU CUDA-Graph benchmarks, and audit regressions pass (`38/38` tests, `ruff=0`, `mypy=0`). Confirmatory multi-seed Colab GPU sweeps (`configs/paper.yaml`) and live `OGBench` MuJoCo rollouts are **not yet archived** — this repository makes zero premature empirical claims prior to locked confirmatory execution (see [`paper/CLAIM_AUDIT.md`](paper/CLAIM_AUDIT.md)).
 
 ---
 
-## Smoke Verification (RTX 5050 CUDA + C++20)
+## Mathematical Foundations
 
-All 26 unit, parity, invariance, cloning, and FP64 theorem-certificate tests pass (`ruff check`: 0 errors, `mypy src`: 0 errors, C++20 vs. Python continuous verifier `max diff = 0.0`).
+Full proofs live in [`docs/MATHEMATICAL_MODEL.md`](docs/MATHEMATICAL_MODEL.md), accompanied by FP64 numerical verification certificates in [`tests/test_theory.py`](tests/test_theory.py):
 
-Archived end-to-end smoke verification ([`results/smoke_summary.json`](results/smoke_summary.json), RTX 5050 CUDA EqM training for 120 steps on 48 RRT-Connect scenes + 14 OOD test scenes at matched `320` oracle work units — **non-confirmatory wiring check**, full multi-seed publication sweeps run via [`configs/paper.yaml`](configs/paper.yaml) and Colab):
+1. **Exact Nonlocal Escape Threshold (Theorem 1.1):** On the 3-jet-identical family $E_b(u) = \frac{\kappa}{2} u^2 e^{-u^2/b^2}$ with Gaussian hill $V(u) = \alpha\kappa\sigma^2 e^{-u^2/(2\sigma^2)}$ ($\alpha > 1$), turning $u=0$ locally unstable ($F''(0) = (1-\alpha)\kappa < 0$) is **insufficient** for escape. Monotone descent across $(0, b]$ holds if and only if
+   $$\frac{\sigma}{b} > \rho_c(\alpha) := \big[2(1 + D_\alpha)\big]^{-1/2}, \qquad D_\alpha = -W_{-1}\!\Big(-\frac{1}{e\alpha}\Big),$$
+   yielding $\rho_c(1.5) = 0.3959761556$. Below $\rho_c(\alpha)$, $F = E_b + V$ creates a nondegenerate **spurious interior minimum** $u_1 \in (0, b)$ trapping exact gradient flow before the ridge. No uniform one-shot second-order rule succeeds across all $b > 0$.
+2. **Golden-Ratio Minimum-Height Hill (Corollary 1.2):** Minimizing hill height over all barrier-eliminating $(\alpha, \sigma)$ gives the exact golden-ratio optimum $\sigma/b = (\sqrt{2}\,\varphi)^{-1} \approx 0.4370$, $\alpha = e^{\varphi-1}/\varphi \approx 1.1466$, and height ratio $e^\varphi/\varphi^3 \approx 1.1905$.
+3. **Anisotropic Morse-Index Control (Theorem 1.4 & Localized Corollary):** A pure rank-$r$ ridge $\Lambda = L L^\top$ deposited at a nondegenerate minimum satisfies $n_-(H - a L L^\top) \le r$ strictly (implemented as the default `low_rank_ridge` geometry in [`memory.py`](src/neural_metadynamics/inference/memory.py)). For localized hills $\Lambda = L L^\top + \sigma_\perp^{-2} I$ with $H' = H - a\sigma_\perp^{-2}I$ nonsingular, $n_-(H_{\text{new}}) = n_-(H') + n_-(I_r - a L^\top (H')^{-1} L) \le n_-(H') + r$.
+4. **Triple-Well Persistence vs. Corridor Interference (Theorem 2):** Under deterministic zero-memory GD, the complement of a basin is forward-invariant (0 returns); memory persistence acts only under transverse coupling, noise/momentum, or multi-basin second escapes, trading off return suppression ($P(G\text{ before }A)$) against narrow-passage clearance ($\rho_c(\alpha) b < \sigma \le \sigma_{\max}$).
+5. **Conservativeness, EqM Integrability & Doob Bridge (Propositions 4.1–4.5):** Recaps the EqM posterior-mean field and CEqM (`2611.36846`) non-integrability residual in trajectory notation, proves SE(2) invariance of canonical trajectory/obstacle tokens, and links finite exponential tilting to the Doob $h$-transform $-2T\log q$.
 
-| Inference Arm (Matched `320` Work Budget) | Analytic Compact-Support Control | 120-Step Smoke EqM (`val = 0.4284`) |
-| :--- | :---: | :---: |
-| `ems_gd` (Projected GD) | `21.4%` (`RMST 207.4`) | `28.6%` (`RMST 195.4`) |
-| `ems_nag` (Nesterov Momentum) | `21.4%` (`RMST 206.0`) | `28.6%` (`RMST 188.6`) |
-| `ems_ula` (Annealed Langevin) | `21.4%` (`RMST 211.4`) | `21.4%` (`RMST 215.4`) |
-| `ems_restarts` (Multi-start) | `21.4%` (`RMST 211.4`) | `21.4%` (`RMST 215.4`) |
-| `shape_hamiltonian` (Event-triggered momentum) | `21.4%` (`RMST 211.1`) | `28.6%` (`RMST 198.7`) |
-| `isotropic_metadynamics` (Scalar Gaussians) | `21.4%` (`RMST 208.7`) | `28.6%` (`RMST 196.6`) |
-| `explicit_tabu` (Centroid repulsion) | `21.4%` (`RMST 208.7`) | `28.6%` (`RMST 196.6`) |
-| **`probe_and_jump`** (Memoryless nonlocal probes) | **`35.7%`** (`RMST 193.3`) | `28.6%` (`RMST 196.6`) |
-| **`neural_metadynamics`** (Anisotropic persistent) | **`35.7%`** (`RMST 194.4`) | `28.6%` (`RMST 196.6`) |
-
-*Diagnostic observations from smoke run:*
-- On the smooth analytic control energy, nonlocal barrier probing (`probe_and_jump` and `neural_metadynamics`) already outperforms all 7 local/memoryless baselines by **+14.3 pp** at strictly matched oracle work.
-- On the 120-step smoke EqM model, `ems_nag` and `ems_gd` outperform `ems_ula` (matching `EMS 2612.07853`), confirming the necessity of Gate G2 (training `EqM-E` to publication convergence before confirmatory memory claims).
-- **FocusedSAT C++20 Diagnostic** (`n = 64, m = 273`, 30 planted formulas, 3,000 flips): `fixed = 96.7%`, `evolved = 100.0%` (`native_cpp20 = true`, bit-exact parity with Python reference).
-
-![Smoke benchmark 9-arm matched-work comparison](results/figures/fig2_smoke_benchmark.png)
+![Nonlocal barrier geometry phase diagram and exact critical width ratio](results/figures/fig1_nonlocal_barrier_phase.png)
 
 ---
 
-## Architecture & Native C++20 Engine
+## Architecture & Measured Performance
 
-| Module | Role | Source |
-| :--- | :--- | :--- |
-| **C++20 + OpenMP Native Core** | Continuous 2D segment-capsule verifier, 6-DOF planar arm Lipschitz-bisection verifier, multi-modal RRT-Connect, stratified paired group bootstrap, bit-exact `FocusedSAT` | [`native/nmd_native.cpp`](native/nmd_native.cpp), [`bindings.py`](src/neural_metadynamics/native/bindings.py) |
-| **6 Adversarial Families** | `u_trap_rotated`, `nested_s_corridor`, exact certified `geometric_twins`, `narrow_passage`, `deceptive_corridor`, `planar_arm_6dof` | [`families.py`](src/neural_metadynamics/envs/families.py) |
-| **SE(2)-Invariant `EqM-E` Transformer** | Smooth `SiLU` explicit scalar energy with `global` and $C^\infty$ compact-support `local_bump` attention + `AnalyticControlEnergy` control | [`energy_transformer.py`](src/neural_metadynamics/model/energy_transformer.py), [`eqm_loss.py`](src/neural_metadynamics/losses/eqm_loss.py) |
-| **Nonlocal Probing, Lanczos HVP & Memory** | Strictly accounted `OracleBudgetCounter`, 2-pass MGS Randomized Lanczos, `BarrierGeometryNet`, `AnisotropicMemoryBank` (`low_rank_ridge` & `localized_low_rank`), orthogonal `Sham` rotation, `ExplicitTabuBank` | [`oracle.py`](src/neural_metadynamics/inference/oracle.py), [`curvature.py`](src/neural_metadynamics/inference/curvature.py), [`memory.py`](src/neural_metadynamics/inference/memory.py) |
-| **Crucial Cloning Test & Anti-Leakage Suite** | Return-eligible 4-arm fork (`Keep`, `Erase`, `Sham`, `Tabu`) with A/A bitwise check, Gate G2 (`search_failure` vs `model_failure`), `NN-Retrieval`, Haar $O(D)$ reparameterization | [`crucial_cloning.py`](src/neural_metadynamics/eval/crucial_cloning.py), [`diagnostics.py`](src/neural_metadynamics/eval/diagnostics.py) |
-| **Evolutionary Plasticity (GP + CMA-ES)** | Symbolic Genetic Programming readable kernel-plasticity rules + CMA-ES continuous adaptation over heterogeneous scene families | [`gp_plasticity.py`](src/neural_metadynamics/inference/gp_plasticity.py), [`evolution.py`](src/neural_metadynamics/inference/evolution.py) |
+### Parameter Ladder (Verified in PyTorch)
+
+| Component | Preset / Spec | Exact Parameters | Precision | Role |
+| :--- | :--- | :---: | :---: | :--- |
+| **`EnergyTransformer`** ([`energy_transformer.py`](src/neural_metadynamics/model/energy_transformer.py)) | `smoke` (`w=48, L=2, H=4`) | `~75k` | FP32 / FP64 audit | Pipeline & CI wiring |
+| **`EnergyTransformer`** | `dev` (`w=64, L=3, H=4, ff=2`) | **`186,989`** | FP32 / FP64 audit | Gate G2 & pilot sweeps |
+| **`EnergyTransformer`** | **`paper` (`w=128, L=4, H=4, ff=3`)** | **`959,620`** | FP32 / FP64 audit | Primary publication model |
+| **`EnergyTransformer`** | `colab-large` (`w=256, L=6, H=8, ff=4`) | **`5,629,010`** | FP32 | Optional `PointMaze Giant` scale |
+| **`BarrierGeometryNet`** ([`barrier_net.py`](src/neural_metadynamics/model/barrier_net.py)) | Permutation-equivariant Set-Attn (`H=64, r=2`) | **`~52k`** | FP32 | Nonlocal probe selector & memory writer |
+| **`ArmEnergyTransformer`** | Masked obstacle attention (`w=128, L=4`) | **`571,040`** | FP32 / FP64 | Secondary 6-DOF articulated arm track |
+| **Evolved Plasticity** ([`evolution.py`](src/neural_metadynamics/inference/evolution.py), [`gp_plasticity.py`](src/neural_metadynamics/inference/gp_plasticity.py)) | `linear_10_6` (CMA-ES) / Symbolic GP tree | **`66`** / tree | FP64 | State-dependent adaptive plasticity |
+
+### Key Engineering Optimizations & Measured Throughput (RTX 5050 Laptop GPU, 8.5 GB)
+
+EqM+EMS training requires **strict FP32 second-order double-backward** (`autograd.grad(..., create_graph=True)`) across positive and contrastive negatives. Three structural optimizations turned training from memory-bandwidth/dispatch-bound to GPU-saturated:
+
+1. **Algebraically Exact Elimination of 5D Cross-Attention (`[B, H, T, M, D]`):** Factored $O_{bht} = (AV)_{bht} + W_{2h}(\sum_m A_{bhtm} U_{btm}) + b_{2h}\sum_m A_{bhtm}$ with zero 5D materialization and exact $C^\infty$ compact-support cutoff $\chi(g/R) = \psi(1 - g/R)/(\psi(1-g/R) + \psi(g/R))$.
+2. **Single `encode_scene()` per Batch & Cached Frozen Inference Context:** Encodes obstacle tokens and per-block K/V projections once per scene across positives, negatives, margin pairs, and all solver/probe steps.
+3. **Whole-Step CUDA Graph Capture (`micro_graph` + `update_graph`):** Fused capturable AdamW, `torch._foreach_` EMA, branchless masked contrastive loss, and zero host-device syncs per step.
+4. **Zero-Dependency C++20 + OpenMP Native Core ([`native/nmd_native.cpp`](native/nmd_native.cpp)):** Continuous FP64 segment-capsule verification with oriented workspace frames (`nmd_verify_paths_v2`), continuous segment-to-AABB box verification (`nmd_verify_paths_box_v1`), multi-modal bidirectional RRT-Connect (`nmd_rrt_connect_v1`), native verified negative synthesis (`nmd_synthesize_negatives_v1`), 6-DOF arm Lipschitz-bisection verifier (`nmd_verify_arm_v1`), deterministic stratified bootstrap (`nmd_paired_bootstrap_v1`), and bit-exact `FocusedSAT`.
+
+| Benchmark (RTX 5050 Laptop 8.5 GB / CPU) | Before | After | Speedup / Metric |
+| :--- | :---: | :---: | :---: |
+| EqM+EMS `dev` (`w=64, L=3, B=32`) | `922.4 ms/step` (`J=2`) | **`24.9 ms/step`** (`J=4`, CUDA Graphs, `0.57 GB`) | **`37.0×`** faster |
+| EqM+EMS `paper` (`w=128, L=4, B=256, J=4`, 8×32 microbatch) | OOM / multi-sec | **`332.8 ms/step`** (`3.0 steps/s`, `1.42 GB`) | Fits easily on 8 GB & Colab |
+| C++20 RRT-Connect + Native Verified Negatives (`48` scenes, `J=4`) | `~1.5 s` (Python negs) | **`0.043–0.218 s`** (`100.0%` verified negatives) | **`220–1,100 scenes/s`** |
+
+---
+
+## Causal Controls & Audit Hardening
+
+Every critical finding from dual adversarial audits (**Claude Opus 5.6 `xhigh`** & **GPT-6.3-Astra `xhigh`**) is locked in as permanent CI regression tests in [`tests/test_audit_regressions.py`](tests/test_audit_regressions.py):
+
+- **Certified Rotated `Geometric Twins`:** Closure placement ($y_{\text{closure}} = 0.38 > \rho + R + r_c + r_b = 0.34$) + local-only primitive tokens + oriented workspace walls yield **`0.00e+00`** FP64 energy/gradient/Hessian difference everywhere inside $\|\delta\|_\infty \le 0.08$, **positive outside detection** ($|\Delta E| > 5\times 10^{-3}$), and **zero corner bypass** at any rotation angle.
+- **100% Solvable Solver-Domain Families:** All 6 families (`narrow_passage`, `deceptive_corridor`, `asymmetric_trap` for train/val; `u_trap_rotated`, `nested_s_corridor`, `geometric_twins` for family-disjoint OOD test) are verified `100%` feasible inside the oriented solver workspace with FP32-roundtripped experts.
+- **State-Faithful 5-Branch Crucial Cloning Test ([`crucial_cloning.py`](src/neural_metadynamics/eval/crucial_cloning.py)):** Deterministic strong-Wolfe L-BFGS quench guarantees **0 false crossings** on strictly convex $E(z) = \frac{1}{2}\|z\|^2$. Forks an exact `SolverState` snapshot at the first certified basin crossing into `keep`, `erase`, `sham` (Haar-rotated around $z_c$), `sham_local` (fixed centers, rotated ridge axes), and `tabu` under identical coupled noise, reporting `return_eligible` as primary estimand.
+- **No Silent Heuristic Fallbacks:** `neural_metadynamics` and `learned_probe_and_jump` require trained `BarrierGeometryNet` checkpoints (trained via [`training/barrier.py`](src/neural_metadynamics/training/barrier.py)); `evolved_nmd` requires a frozen evolved `linear_10_6` or GP artifact; `event_triggered_heavy_ball` is explicitly distinguished from full `SHAPE`; `heuristic_anisotropic` is separated cleanly.
+- **Strict Budget, Gate G2, Haar $O(D)$ & Exact Statistics:** Zero stale gradients after interventions, zero post-deadline wall-clock successes, automated **Gate G2** ($\ge 70\%$ search-failure qualification), `CoordinateAdapter` transforming hidden Haar $O(D)$ coordinates before verification, and exact two-sided paired sign tests guarding small/binary bootstrap contrasts.
+- **Diagnostic Prior Study (`FocusedSAT`):** Retained strictly as a discrete diagnostic chapter in C++20 (`hoj sat`): prior 166,920-run SAT experiments established that limiting memory write volume produced the bulk of the equal-CPU gain, while clause-selectivity vs random false clauses was small and unresolved at equal CPU (`+1.08 pp [-0.08, +2.28]`).
+
+---
+
+## External Benchmark (`OGBench PointMaze`)
+
+To prevent synthetic-only evaluation bias and align directly with **EMS (`arXiv:2612.07853`)**, [`src/neural_metadynamics/envs/ogbench_pointmaze.py`](src/neural_metadynamics/envs/ogbench_pointmaze.py) implements:
+
+- Exact `4×4` wall AABB layouts for **`pointmaze-medium-stitch-v0`**, **`pointmaze-large-stitch-v0`**, and **`pointmaze-giant-stitch-v0`** verified continuously in C++20 (`nmd_verify_paths_box_v1`, avoiding capsule-corner distortion).
+- Official `ogbench` MuJoCo P-controller rollouts (`gain = 5.0`, `1,000` steps, `info["success"]` primary metric when installed on Colab) alongside an exact A\* geometric ceiling reference.
 
 ---
 
 ## Quickstart
 
-```bash
-# 1. Create environment and install editable package (+ CUDA PyTorch for local GPU)
-uv venv --python 3.12 .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-uv pip install -e ".[evolution,research,dev]"
+### Single-Click Google Colab Autopilot (Recommended for `dev` / `paper` GPU Runs)
 
-# 2. Compile the zero-dependency C++20 + OpenMP native engine (~1s)
+- **All-in-One Resumable Colab Autopilot (L4 / A100 / H100 / Blackwell):** [`notebooks/colab_autopilot.ipynb`](notebooks/colab_autopilot.ipynb) — [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/iancuuandrei/hill-or-jump/blob/main/notebooks/colab_autopilot.ipynb)
+
+### Local Setup & Verification (38 Passing Tests)
+
+```bash
+# 1. Create environment and install editable package
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[colab,dev]"
+
+# 2. Build the zero-dependency C++20 + OpenMP native core (ABI 0x20000)
 python native/build_native.py --force
 
-# 3. Verify environment, static checks, and all 26 tests (including FP64 theorem proofs)
-nmd doctor
+# 3. Verify hardware, native ABI, static checks, and all 38 tests
+hoj doctor
 ruff check src tests native paper
 mypy src
 pytest -v
 
-# 4. Run end-to-end smoke benchmark, FocusedSAT diagnostic, and regenerate figures
-nmd smoke --out-dir results
-nmd sat --variables 64 --formulas 30 --flips 3000
+# 4. Run end-to-end YAML-driven pipelines (smoke | dev | paper)
+hoj pipeline --config configs/smoke.yaml --out-dir results/smoke
+hoj pipeline --config configs/dev.yaml --out-dir results/dev
+
+# 5. External OGBench PointMaze exact-box & A* diagnostics + FocusedSAT + GP plasticity
+hoj ogbench --size all --count 32
+hoj sat --variables 64 --formulas 30 --flips 3000
+hoj evolve --mode gp --scenes-per-family 4 --population 8 --generations 4
+
+# 6. Regenerate publication figures strictly from archived JSONs
 python paper/generate_figures.py
 ```
 
-### Google Colab Single-Click Autopilot
-
-- **00 End-to-End GPU Autopilot:** [`notebooks/00_colab_autopilot_e2e.ipynb`](notebooks/00_colab_autopilot_e2e.ipynb) — [Open in Colab](https://colab.research.google.com/github/iancuuandrei/neural-metadynamics/blob/main/notebooks/00_colab_autopilot_e2e.ipynb)
-
 ---
 
-## Formal Documentation & Pre-Registration
+## Documentation & Claim Discipline
 
-- **[`docs/MATHEMATICAL_MODEL.md`](docs/MATHEMATICAL_MODEL.md)** — Complete proofs of Theorems 1.1–1.5, Corollaries 1.2–1.3, Proposition 1.6, Theorem 2(i)–(v), and Propositions 3.1–4.5.
-- **[`docs/ARCHITECTURE_SPEC.md`](docs/ARCHITECTURE_SPEC.md)** — Tensor & precision contracts, C++20 ABI, `EqM/EMS` objective, Lanczos HVP, `OracleBudgetCounter`, and test matrix.
-- **[`docs/DATA_AND_EVAL_CONTRACT.md`](docs/DATA_AND_EVAL_CONTRACT.md)** — Fail-closed split isolation, test-set lock, compute accounting, baseline fairness, and statistical power.
-- **[`docs/EXPERIMENT_PROTOCOL.md`](docs/EXPERIMENT_PROTOCOL.md)** — Full 6-phase experimental ladder, Geometric Twins non-leakage audit, Haar $O(D)$ control, and 6-figure publication plan.
-- **[`docs/LITERATURE_AUDIT.md`](docs/LITERATURE_AUDIT.md)** — Adversarial Area-Chair audit against 2025–2026 arXiv SOTA (`EMS`, `PaD`, `EBR`, `CRAM`, `SHAPE`, `MAPF`, `MetaDNS`, `METALICA`, `MetaDiff`, `ECD`) and Prof. Laura Dioșan's evolutionary research lineage.
-- **[`paper/CLAIM_AUDIT.md`](paper/CLAIM_AUDIT.md)** — Pre-registered `[PROVED]` / `[TO-TEST-PRIMARY]` / `[SECONDARY]` / `[OUT-OF-SCOPE]` ledger and stop/pivot decision gates.
+- **[`docs/MATHEMATICAL_MODEL.md`](docs/MATHEMATICAL_MODEL.md)** — Complete proofs for Theorems 1.1–1.5, Corollaries 1.2–1.3, Theorem 2, and Propositions 3.1–4.5 (with localized-hill Morse index corollary and CEqM/EqM attributions).
+- **[`docs/RELATED_WORK.md`](docs/RELATED_WORK.md)** — Neutral 2025–2026 literature mapping (`EqM`, `CEqM`, `EMS`, `PaD`, `SHAPE`, `MAPF`, `METALICA`, `MetaDiff`, `MetaDNS`, `CRAM`, `OGBench`).
+- **[`docs/ARCHITECTURE_SPEC.md`](docs/ARCHITECTURE_SPEC.md)** — Tensor contracts, C++20 ABI, and inference-arm specifications.
+- **[`docs/DATA_AND_EVAL_CONTRACT.md`](docs/DATA_AND_EVAL_CONTRACT.md)** — Family-disjoint splits, budget fairness, and leakage-prevention contracts.
+- **[`docs/EXPERIMENT_PROTOCOL.md`](docs/EXPERIMENT_PROTOCOL.md)** — Full `smoke`, `dev`, and `paper` execution protocols, statistical power, and figure specs.
+- **[`paper/CLAIM_AUDIT.md`](paper/CLAIM_AUDIT.md)** — Pre-registered epistemic classification, stop/pivot gates (`G1`–`G6`), and forbidden-wording guardrails.
+
+---
 
 ## Citation
 
 ```bibtex
-@misc{iancu2026neural_metadynamics,
+@misc{iancu2026hill_or_jump,
   author = {Iancu, Andrei-Anton},
-  title  = {Neural Metadynamics: Learning Nonlocal Barrier Geometry for Adaptive Energy-Based Reasoning},
+  title  = {Hill-or-Jump: Separating Nonlocal Barrier Crossing from Persistent Landscape Reshaping in Learned-Energy Planning},
   year   = {2026},
-  note   = {Research repository and open-source benchmark suite at \url{https://github.com/iancuuandrei/neural-metadynamics}}
+  note   = {Research codebase and formal benchmark suite at \url{https://github.com/iancuuandrei/hill-or-jump}}
 }
 ```
 
 ## Disclosure of AI Assistance
 
-Large language models and multi-agent research assistants (**Gemini 4 Neon**, **Claude Opus 5.6**, and **GPT-6.3-Astra**) were used under the author's direct supervision for mathematical proof verification, adversarial literature auditing, system architecture design, C++20/PyTorch implementation, and test-suite construction. All theorems are independently verified in FP64 by `tests/test_theory.py`, and the author takes full responsibility for all code, proofs, and experimental results.
+Large language models and agentic coding assistants (**Gemini 4 Neon**, **Claude Opus 5.6**, and **GPT-6.3-Astra**) were used extensively throughout this project under the author's direct supervision across mathematical derivation checking, adversarial code and literature auditing, C++20/PyTorch optimization, test engineering, and documentation. The author directed all research decisions, audited every proof, test, and benchmark, and takes full responsibility for the entire repository.
 
 ## License
 
