@@ -20,6 +20,7 @@ Tags: `[PROVED]` derived and numerically checked; `[TO-TEST-PRIMARY]` confirmato
 | M2 | No finite one-shot rule using only value, gradient and Hessian succeeds for all `b` | `[PROVED]` | Energy-descending dynamics. Excludes repeated deposits, noise, momentum, higher derivatives |
 | M3 | After a true crossing, memoryless deterministic descent cannot return before another intervention | `[PROVED]` | Fixed map; excludes momentum and noise |
 | M4 | M1 predicts escape in the learned 16D energy | `[SECONDARY]` | Report calibration of predicted vs measured crossing |
+| M5 | Adaptive Forgetting Dominance (Theorem 2.5) & Fisher Information Identity (Proposition 4.6) | `[PROVED]` | Lean 4 + FP64 verified. Thm 2.5(i) assumes 1D monotone route coordinate with shared noise; Thm 2.5(iii) requires `λ_guard < 1`; Prop 4.6 is finite probe Boltzmann support |
 
 ## C. Primary hypotheses
 | ID | Hypothesis | Contrast | Confirmed when |
@@ -39,6 +40,9 @@ H1 and H2 are independent. Neither implies the other.
 | S5 | Evolved plasticity beats the best fixed rule and random search | `[SECONDARY]` |
 | S6 | Gains survive matched wall-clock | `[SECONDARY]` |
 | S7 | Effects persist at `32×2` and in the 6-DOF planar arm | `[SECONDARY]` |
+| H3 (S8) | Online adaptive forgetting (`Adaptive − Keep`, `Fisher − Keep` in 8-branch Crucial Cloning; `adaptive_nmd − heuristic_anisotropic` on OOD scenes) improves upon predetermined retention schedules | `[SECONDARY]` |
+
+> **Epistemic note on H3:** Theorem 2.5 proves the exact 1D folded-route regime where online adaptive forgetting dominates every constant/exponential schedule. On 2D planning benchmarks, H3 is preregistered strictly as a **secondary / exploratory** hypothesis with matched oracle budgets and explicit manipulation-check telemetry (`gate_closed_fraction` + Cloning Viability Gate: `origin_convergence_rate >= 0.95`, `return_eligible_trials > 0`, `0 < erase_solve_rate < 1`).
 
 ## E. Decision table
 | Outcome | Permitted conclusion |

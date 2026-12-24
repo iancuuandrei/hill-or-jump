@@ -29,3 +29,16 @@ jobs:
           ruff check src tests native paper
           mypy src
           pytest -v
+
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: lean
+          use-mathlib-cache: true
+          build: true
+          test: false
+          lint: false

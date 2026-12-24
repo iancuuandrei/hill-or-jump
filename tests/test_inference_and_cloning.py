@@ -8,7 +8,11 @@ import numpy as np
 import pytest
 import torch
 
-from neural_metadynamics.envs import make_geometric_twins_fixture, make_nested_s_corridor
+from neural_metadynamics.envs import (
+    make_geometric_twins_fixture,
+    make_nested_s_corridor,
+    make_u_trap_rotated,
+)
 from neural_metadynamics.eval import run_crucial_cloning_trial
 from neural_metadynamics.eval.diagnostics import HaarOrthogonalEnergyWrapper
 from neural_metadynamics.inference import (
@@ -83,20 +87,36 @@ def test_all_nine_solver_arms_respect_budget() -> None:
 
 
 def test_crucial_cloning_trial_runs_cleanly() -> None:
-    rng = np.random.default_rng(12)
-    scene = make_nested_s_corridor(rng, 0, 0, "test", ood=False)
     energy = AnalyticControlEnergy(compact_support_radius=0.18, robot_radius=0.025).eval()
+
+    # 1. Non-vacuous crossing check on u_trap_rotated (origin must converge AND cross cleanly!)
+    utrap_scene = make_u_trap_rotated(np.random.default_rng(5), 5, 5, "test", ood=False)
+    trial_cross = run_crucial_cloning_trial(
+        utrap_scene, energy, k_waypoints=8, total_work=400.0, min_remaining_work=48.0,
+        max_prefix_steps=80, max_post_steps=40, quench_evals=512, seed=5,
+    )
+    assert trial_cross.origin_converged is True
+    assert trial_cross.reached_crossing is True
+    assert trial_cross.crossing_step is not None
+    assert set(trial_cross.branches.keys()) == {
+        "erase", "keep", "constant", "sham", "sham_local", "tabu", "adaptive", "fisher_adaptive"
+    }
+
+    # 2. Nested S-corridor origin convergence & A/A clone determinism gate (G1)
+    scene = make_nested_s_corridor(np.random.default_rng(12), 0, 0, "test", ood=False)
     trial = run_crucial_cloning_trial(
         scene, energy, k_waypoints=8, total_work=300.0, min_remaining_work=32.0,
-        max_prefix_steps=60, max_post_steps=40, quench_evals=48, seed=5,
+        max_prefix_steps=60, max_post_steps=40, quench_evals=512, seed=5,
     )
     assert trial.scene_id == 0
+    assert trial.origin_converged is True
     if trial.reached_crossing:
-        assert set(trial.branches.keys()) == {"keep", "erase", "sham", "sham_local", "tabu"}
-    # A/A clone determinism gate (G1): identical seed produces identical trial & state hashes
+        assert set(trial.branches.keys()) == {
+            "erase", "keep", "constant", "sham", "sham_local", "tabu", "adaptive", "fisher_adaptive"
+        }
     trial_aa = run_crucial_cloning_trial(
         scene, energy, k_waypoints=8, total_work=300.0, min_remaining_work=32.0,
-        max_prefix_steps=60, max_post_steps=40, quench_evals=48, seed=5,
+        max_prefix_steps=60, max_post_steps=40, quench_evals=512, seed=5,
     )
     assert trial_aa.reached_crossing == trial.reached_crossing
     assert trial_aa.return_eligible == trial.return_eligible
@@ -104,6 +124,25 @@ def test_crucial_cloning_trial_runs_cleanly() -> None:
     assert trial_aa.prefix_state_sha256 == trial.prefix_state_sha256
     for key in trial.branches:
         assert trial_aa.branches[key] == trial.branches[key]
+
+
+def test_pipeline_root_clustering_aggregates_twins() -> None:
+    from neural_metadynamics.data.generate import generate_scene_panel
+    from neural_metadynamics.pipeline import _cluster_paired_deltas_by_root
+
+    scenes = generate_scene_panel(
+        ("u_trap_rotated", "nested_s_corridor", "geometric_twins"),
+        2,
+        split="test_ood",
+        seed=99,
+        ood=True,
+    )
+    # 2 u_trap + 2 nested + 4 twin members (2 twin roots) = 8 scenes -> 6 independent roots!
+    assert len(scenes) == 8
+    col = np.array([1.0 if i % 2 == 0 else 0.0 for i in range(len(scenes))], dtype=np.float64)
+    deltas, strata = _cluster_paired_deltas_by_root(scenes, [col])
+    assert deltas.shape == (6, 1)
+    assert strata.tolist() == [0, 2, 4, 6]
 
 
 def test_haar_orthogonal_wrapper_and_gp_rule() -> None:

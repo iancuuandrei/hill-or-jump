@@ -1,0 +1,17 @@
+name = "hill_or_jump"
+version = "0.1.0"
+keywords = ["math", "optimization", "metadynamics", "energy-based-models"]
+defaultTargets = ["HillOrJump"]
+
+[leanOptions]
+pp.unicode.fun = true
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.37.1"
+
+[[lean_lib]]
+name = "HillOrJump"

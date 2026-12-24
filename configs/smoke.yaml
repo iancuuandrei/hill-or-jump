@@ -63,14 +63,16 @@ benchmark:
     - isotropic_metadynamics
     - explicit_tabu
     - heuristic_anisotropic
+    - adaptive_nmd
+    - fisher_adaptive_nmd
     - neural_metadynamics
   budgets: [oracle, wall]
   oracle_calls: 96
   wall_ms: 60
   search_seeds: [101]
-  lanczos_steps: 3
-  probe_radii: [0.06, 0.16, 0.36]
-  probe_directions: 2
+  lanczos_steps: 0
+  probe_radii: [0.14, 0.34, 0.65, 1.05]
+  probe_directions: 4
   memory_capacity: 4
 
 audit:

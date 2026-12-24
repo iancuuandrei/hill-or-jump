@@ -1,17 +1,14 @@
-# Neural Metadynamics
-## Architecture specification
+# Architecture Specification — `hill-or-jump`
 
-**Proposed destination:** `D:\dev\neural-metadynamics\docs\ARCHITECTURE_SPEC.md`
+> **TL;DR:** Engineering specification for the C++20/OpenMP continuous geometry engine, the factored SE(2)-invariant `EnergyTransformer`, the permutation-equivariant `BarrierGeometryNet`, the 5-branch `Crucial Cloning Test`, and strict oracle/wall-clock budget accounting. For a 30-second plain-English overview, start at [`README.md`](../README.md).
 
-I inspected Fin-JEPA at `aa1b243`, Birkhoff-Loop at `94388d2`, the supplied FocusedSAT implementation, the experimental planning notes, and the original EqM, EMS, PaD, SHAPE and ECD papers.
-
-The central experimental question should govern the architecture.
+The central experimental question governs every design choice below:
 
 > **Can a learned controller discover nonlocal barrier geometry and persistently reshape a frozen neural energy landscape in a way that improves verified planning success beyond an equally informed, memoryless intervention?**
 
-The strongest result would establish three distinct capabilities.
+The architecture is designed to cleanly test three distinct capabilities:
 
-1. Nonlocal observations predict escape geometry better than local derivatives.
+1. Nonlocal observations predict escape geometry better than local derivatives alone.
 2. Learned geometric interventions outperform equally informed direct jumps.
 3. Retaining those interventions causally improves subsequent search.
 
@@ -291,16 +288,16 @@ Both existing reference virtual environments currently contain `torch-2.15.0+cpu
 
 Let:
 
-- \(B\) denote batch size.
-- \(K\in\{8,16,32\}\) denote free interior waypoints.
-- \(P=K+2\) include fixed endpoints.
-- \(d=2\) for navigation and \(d=6\) for the arm.
-- \(D=Kd\) denote optimization dimension.
-- \(N\) denote padded obstacle count.
-- \(C\) denote candidate unsigned directions.
-- \(R\) denote probe radii.
-- \(M\) denote memory capacity.
-- \(r\) denote precision rank.
+- $B$ denote batch size.
+- $K\in\lbrace 8,16,32 \rbrace$ denote free interior waypoints.
+- $P=K+2$ include fixed endpoints.
+- $d=2$ for navigation and $d=6$ for the arm.
+- $D=Kd$ denote optimization dimension.
+- $N$ denote padded obstacle count.
+- $C$ denote candidate unsigned directions.
+- $R$ denote probe radii.
+- $M$ denote memory capacity.
+- $r$ denote precision rank.
 
 | Tensor | Shape | Precision |
 |---|---|---|
@@ -331,29 +328,29 @@ Obstacle representation is `[ax, ay, bx, by, radius]`. A circle is a zero-length
 
 For navigation, define
 
-\[
+```math
 e_1=\frac{g-s}{\|g-s\|},\qquad e_2=(-e_{1y},e_{1x}),
-\]
+```
 
-\[
+```math
 T(p)=\frac{2}{\|g-s\|}
  \begin{bmatrix}e_1^\top\\e_2^\top\end{bmatrix}
  \left(p-\frac{s+g}{2}\right).
-\]
+```
 
-The canonical endpoints become \((-1,0)\), \((1,0)\).
+The canonical endpoints become $(-1,0)$, $(1,0)$.
 
 Transform all obstacle endpoints, radii, workspace boundaries and robot radii consistently. Store the inverse transform for physical metrics. Reject coincident start and goal in this benchmark.
 
 Use straight-line residual coordinates internally,
 
-\[
+```math
 z_i=p_i-\left[s+\frac{i}{K+1}(g-s)\right].
-\]
+```
 
-This permits arbitrary backtracking and avoids a monotonic-\(x\) shortcut.
+This permits arbitrary backtracking and avoids a monotonic $x$ shortcut.
 
-The arm uses bounded joint coordinates divided by \(\pi\), with explicit physical joint limits. Do not wrap through a hard joint limit.
+The arm uses bounded joint coordinates divided by $\pi$, with explicit physical joint limits. Do not wrap through a hard joint limit.
 
 ### Precision policy
 
@@ -384,34 +381,34 @@ Smooth activations make derivatives available. They do not guarantee nonzero Hes
 
 ### 3.1 Collision verification
 
-For a point \(c\) and segment \([a,b]\), write \(u=b-a\).
+For a point $c$ and segment $[a,b]$, write $u=b-a$.
 
-\[
+```math
 t^*=
 \begin{cases}
 0,&\|u\|^2=0\\
 \operatorname{clip}\left(
 \frac{(c-a)^\top u}{u^\top u},0,1\right),&\text{otherwise}
 \end{cases}
-\]
+```
 
-\[
+```math
 d^2(c,[a,b])=\|a+t^*u-c\|^2.
-\]
+```
 
 For two planar segments, return zero distance when they intersect, including collinear overlap. Otherwise take the minimum of the four endpoint-to-segment distances.
 
-For every path segment \(S_i\) and obstacle axis \(O_j\),
+For every path segment $S_i$ and obstacle axis $O_j$,
 
-\[
+```math
 c_{ij}=d(S_i,O_j)-(r_j+r_{\rm robot}).
-\]
+```
 
 A successful path satisfies
 
-\[
+```math
 \min_{ij}c_{ij}>0
-\]
+```
 
 and all workspace and endpoint conditions. Tangency fails.
 
@@ -454,13 +451,13 @@ closure A       (0.30, -0.30) → (0.30, -1.25), radius 0.055
 closure B       (0.30, +0.30) → (0.30, +1.25), radius 0.055
 ```
 
-A witness trajectory places eight interior points evenly from \(x=-0.75\) to \(x=0.75\), at \(y=+0.65\) or \(y=-0.65\).
+A witness trajectory places eight interior points evenly from $x=-0.75$ to $x=0.75$, at $y=+0.65$ or $y=-0.65$.
 
 I checked this geometry numerically in memory using continuous segment distances.
 
-- The intended route clears the shared capsule by approximately \(0.16334\).
-- The blocked route has clearance \(-0.075\).
-- The straight initial trajectory has identical clearance \(0.225\) from either distant closure.
+- The intended route clears the shared capsule by approximately $0.16334$.
+- The blocked route has clearance $-0.075$.
+- The straight initial trajectory has identical clearance $0.225$ from either distant closure.
 
 The closure intersects the shared obstacle and reaches the workspace boundary. This gives a physically meaningful branch reversal.
 
@@ -470,31 +467,31 @@ For the neural model, matching obstacle geometry alone is insufficient. Verify t
 
 ### 3.4 Planar arm
 
-For link lengths \(\ell_i\),
+For link lengths $\ell_i$,
 
-\[
+```math
 p_j(q)=p_0+\sum_{i=1}^{j}\ell_i
 \begin{bmatrix}
 \cos(\sum_{k=1}^i q_k)\\
 \sin(\sum_{k=1}^i q_k)
 \end{bmatrix}.
-\]
+```
 
 Check every link segment against each inflated obstacle and nonadjacent links when self-collision is enabled.
 
 A configuration-level check does not establish collision freedom between joint waypoints.
 
-For \(q(t)=q_a+t\Delta q\), a valid upper bound on the speed of any point of link \(j\) is
+For $q(t)=q_a+t\Delta q$, a valid upper bound on the speed of any point of link $j$ is
 
-\[
+```math
 L_j=\sum_{i=1}^{j}\ell_i
 \left|\sum_{k=1}^{i}\Delta q_k\right|.
-\]
+```
 
-For an interval of width \(h\) with midpoint clearance \(c_m\):
+For an interval of width $h$ with midpoint clearance $c_m$:
 
 - Reject if a sampled configuration collides.
-- Certify the interval if \(c_m>L_jh/2+\epsilon_{\rm num}\).
+- Certify the interval if $c_m>L_jh/2+\epsilon_{\rm num}$.
 - Otherwise bisect.
 - Return `UNRESOLVED` at maximum depth.
 
@@ -516,11 +513,11 @@ For each scene:
 6. Connect the opposite tree greedily.
 7. Save a joined path.
 8. Apply randomly selected, continuously verified shortcuts.
-9. Convert to exactly \(K+2\) vertices while preserving required collision-free corners.
+9. Convert to exactly $K+2$ vertices while preserving required collision-free corners.
 10. Reverify the final serialized path.
 11. Retain up to four geometrically diverse experts.
 
-Uniform arc-length resampling can cut across an obstacle at a corner. An expert is admissible only after final fixed-\(K\) verification.
+Uniform arc-length resampling can cut across an obstacle at a corner. An expert is admissible only after final fixed $K$ verification.
 
 Use obstacle-relative winding signatures, gate-crossing sequences and trajectory distances to identify diverse solutions. Treat winding signatures as descriptors unless their topology has been established for the particular scene family.
 
@@ -801,12 +798,12 @@ Use relative geometric features in cross-attention. Avoid introducing discontinu
 
 Define
 
-\[
+```math
 E_\theta(x,z)=
 \frac12\sum_i \|h_\theta(x,z)_i\|_2^2.
-\]
+```
 
-Normalize energy scaling consistently across \(K\) and record it in the checkpoint.
+Normalize energy scaling consistently across $K$ and record it in the checkpoint.
 
 The model receives no corruption coefficient and no inference-step index. Fixed endpoints remain part of the conditioning variables.
 
@@ -816,21 +813,21 @@ Global attention can distinguish the twins immediately. Hard k-nearest-neighbor 
 
 For the stringent locality experiment, use smooth compact-support attention with a fixed null token.
 
-\[
+```math
 b(t)=
 \begin{cases}
 \exp[-t/(1-t)],&0\leq t<1\\
 0,&t\geq1.
 \end{cases}
-\]
+```
 
-Let \(t_{ij}\) be squared distance between a trajectory anchor and a fixed obstacle anchor divided by squared support radius. Represent extended capsules by sufficiently dense fixed anchors.
+Let $t_{ij}$ be squared distance between a trajectory anchor and a fixed obstacle anchor divided by squared support radius. Represent extended capsules by sufficiently dense fixed anchors.
 
-\[
+```math
 \alpha_{ij}=
 \frac{b(t_{ij})\exp(s_{ij})}
 {1+\sum_k b(t_{ik})\exp(s_{ik})}.
-\]
+```
 
 Only compactly supported obstacle contributions reach the trajectory network.
 
@@ -838,17 +835,17 @@ No global obstacle transformer, global obstacle summary, scene identity, family 
 
 Require twins to satisfy:
 
-\[
+```math
 |\Delta E|\leq10^{-6},
-\]
+```
 
-\[
+```math
 \frac{\|\Delta g\|}{1+\|g_A\|}\leq10^{-5},
-\]
+```
 
-\[
+```math
 \frac{\|\Delta H\|_F}{1+\|H_A\|_F}\leq10^{-4}
-\]
+```
 
 at the declared reference points, followed by perturbation checks inside the controlled neighborhood.
 
@@ -860,26 +857,26 @@ Report global-attention leakage as an experimental result.
 
 ### 7.1 Equilibrium matching
 
-Use the requested convention \(\gamma=0\) for clean data. This reverses the interpolation parameter used in the original papers while preserving their objective.
+Use the requested convention $\gamma=0$ for clean data. This reverses the interpolation parameter used in the original papers while preserving their objective.
 
-\[
+```math
 \epsilon\sim\mathcal N(0,I),\qquad
 \gamma\sim U(0,1),
-\]
+```
 
-\[
+```math
 z_\gamma^+=(1-\gamma)z^*+\gamma\epsilon.
-\]
+```
 
 The desired descent field is
 
-\[
+```math
 f^*_\gamma=\lambda\gamma(z^*-\epsilon).
-\]
+```
 
 Therefore,
 
-\[
+```math
 \boxed{
 \mathcal L_{\mathrm{EqM}}=
 \mathbb E\left[
@@ -890,13 +887,13 @@ Therefore,
 \right\|^2
 \right].
 }
-\]
+```
 
-Use \(\lambda=1\) initially.
+Use $\lambda=1$ initially.
 
 The energy gradient points toward noise, so gradient descent points toward the clean expert. The target vanishes at the clean endpoint.
 
-This objective requires mixed derivatives of \(E_\theta\) with respect to parameters and trajectory coordinates.
+This objective requires mixed derivatives of $E_\theta$ with respect to parameters and trajectory coordinates.
 
 ### 7.2 Contrastive supervision
 
@@ -910,13 +907,13 @@ Generate verified invalid negatives from:
 
 Use shared corruption noise and coefficient:
 
-\[
+```math
 z_{\gamma,j}^-=(1-\gamma)z_j^-+\gamma\epsilon.
-\]
+```
 
 The EMS-compatible contrastive objective is
 
-\[
+```math
 \mathcal L_{\mathrm{CL}}=
 \mathbb E\log\left[
 1+\sum_j
@@ -926,28 +923,28 @@ The EMS-compatible contrastive objective is
 {T}
 \right)
 \right].
-\]
+```
 
 The proposed clean-trajectory margin extension is
 
-\[
+```math
 \mathcal L_{\mathrm{margin}}=
 \mathbb E\frac1J\sum_j
 [m+E_\theta(x,z^*)-E_\theta(x,z_j^-)]_+^2.
-\]
+```
 
-Keep the margin on clean valid and invalid trajectories. As \(\gamma\to1\), shared corrupted positives and negatives become identical, making a fixed nonzero corrupted margin inappropriate.
+Keep the margin on clean valid and invalid trajectories. As $\gamma\to1$, shared corrupted positives and negatives become identical, making a fixed nonzero corrupted margin inappropriate.
 
 The complete objective is
 
-\[
+```math
 \boxed{
 \mathcal L=
 \mathcal L_{\mathrm{EqM}}+
 \beta\mathcal L_{\mathrm{CL}}+
 \eta_m\mathcal L_{\mathrm{margin}}.
 }
-\]
+```
 
 Initial defaults:
 
@@ -1014,12 +1011,12 @@ Each batch item is independent. Batch normalization and cross-example attention 
 
 Provide a separate fixed energy with stretch, bending and smooth obstacle terms.
 
-\[
+```math
 E_{\rm analytic}(z)=
 w_1\sum_i\|\Delta p_i\|^2+
 w_2\sum_i\|\Delta^2p_i\|^2+
 w_3\sum_{ij}\rho(c_{ij}).
-\]
+```
 
 For smoothness, implement the obstacle energy with fixed quadrature points and differentiable radial barriers. The exact continuous verifier remains the success criterion.
 
@@ -1089,9 +1086,9 @@ Every checkpoint contains model, optimizer, scheduler, EMA, RNG, data cursor, co
 
 At each selected state, evaluate
 
-\[
+```math
 g=\nabla_zE_\theta(x,z),\qquad H=\nabla_z^2E_\theta(x,z).
-\]
+```
 
 Compute HVPs by reverse-over-reverse differentiation.
 
@@ -1133,7 +1130,7 @@ ritz_residual_tolerance: 0.05
 4. Compute the current diagonal coefficient.
 5. Apply two-pass modified Gram-Schmidt.
 6. Stop or restart deterministically on breakdown.
-7. Diagonalize the \(m\times m\) tridiagonal matrix.
+7. Diagonalize the $m\times m$ tridiagonal matrix.
 8. Recover extreme algebraic Ritz vectors.
 9. Report residual bounds from the final Lanczos coefficient.
 
@@ -1143,7 +1140,7 @@ Simple power iteration finds the largest-magnitude eigenvalue. It does not gener
 
 In the 16D reference experiment, compute the full Hessian using standard basis HVPs and compare eigenvalues and invariant subspaces.
 
-For smoothness-metric experiments, let \(G=I+\rho D_2^\top D_2\) and solve in whitened coordinates using the transformed operator \(G^{-1/2}HG^{-1/2}\).
+For smoothness-metric experiments, let $G=I+\rho D_2^\top D_2$ and solve in whitened coordinates using the transformed operator $G^{-1/2}HG^{-1/2}$.
 
 ---
 
@@ -1157,31 +1154,31 @@ Use six unsigned directions by default:
 
 Evaluate both signs at four radii.
 
-\[
+```math
 r=(0.025,0.075,0.15,0.30)\sqrt K.
-\]
+```
 
-For direction \(v_c\) and sign \(s\),
+For direction $v_c$ and sign $s$,
 
-\[
+```math
 z_{csr}=\Pi(z+s r v_c).
-\]
+```
 
 Record the actual displacement after projection. Mask degenerate candidates and charge every evaluated candidate.
 
 Features include
 
-\[
+```math
 \Delta E_{csr}=E(z_{csr})-E(z),
-\]
+```
 
 the directional slope, maximum sampled barrier, terminal energy improvement, directional curvature, gradient alignment and projection distortion.
 
 Default probe cost:
 
-\[
+```math
 6\times2\times4=48
-\]
+```
 
 energy evaluations per intervention.
 
@@ -1225,19 +1222,19 @@ Outputs
 
 No candidate-index positional encoding.
 
-Produce scalar coefficients in the candidate basis \(V\). For each precision column,
+Produce scalar coefficients in the candidate basis $V$. For each precision column,
 
-\[
+```math
 u_\ell=\sum_c w_{c\ell}v_c.
-\]
+```
 
 Orthogonalize the columns and predict positive widths:
 
-\[
+```math
 L=Q\operatorname{diag}
 \left(\frac{\sqrt{g_1}}{\sigma_1},\dots,
 \frac{\sqrt{g_r}}{\sigma_r}\right).
-\]
+```
 
 This formulation allows the same network to operate in 16D, 32D, 64D and arm configuration space.
 
@@ -1261,25 +1258,25 @@ Sample a bounded design over widths, amplitudes and lifetimes.
 
 Run paired continuations with identical remaining budgets and coupled random innovations.
 
-For action \(a\), estimate
+For action $a$, estimate
 
-\[
+```math
 Q(s,a)=
 \Pr(\text{verified success within remaining budget}\mid s,a).
-\]
+```
 
 Collect separate labels for barrier crossing, return to the original basin and eventual verified success.
 
 Use
 
-\[
+```math
 \mathcal L_{\rm controller}=
 \mathcal L_{\rm success}
 +0.5\mathcal L_{\rm crossing}
 +0.5\mathcal L_{\rm return}
 +0.25\mathcal L_{\rm ranking}
 +\mathcal L_{\rm imitation}.
-\]
+```
 
 The ranking target compares paired actions on the same initial state. The write gate learns the marginal benefit over the matched no-write or direct-jump intervention.
 
@@ -1291,60 +1288,60 @@ The memoryless learned jump controller receives the same training states and a c
 
 ## 12. Anisotropic plastic memory
 
-For memory record \(j\),
+For memory record $j$,
 
-\[
+```math
 \delta_j=z-\mu_j,
 \qquad
 u_j=L_j^\top\delta_j.
-\]
+```
 
-\[
+```math
 V_t(z)=
 \sum_{j=1}^M a_j(t)
 \exp\left(-\frac12\|u_j\|^2\right).
-\]
+```
 
 Decay is
 
-\[
+```math
 a_j(t)=a_j^{(0)}
 \exp\left(-\frac{t-t_j}{\tau_j}\right).
-\]
+```
 
 The exact gradient is
 
-\[
+```math
 \nabla V_t(z)=
 -\sum_jV_j(z)L_ju_j.
-\]
+```
 
 At the center of a newly deposited record,
 
-\[
+```math
 \nabla V_j(\mu_j)=0,
 \qquad
 \nabla^2V_j(\mu_j)=-a_jL_jL_j^\top.
-\]
+```
 
 A scalar Gaussian hill therefore changes curvature directly. Its support, amplitude and directional precision determine whether that change assists escape.
 
-For an arbitrary direction \(v\), local negative curvature requires
+For an arbitrary direction $v$, local negative curvature requires
 
-\[
+```math
 a_j\|L_j^\top v\|^2>v^\top Hv.
-\]
+```
 
 This condition alone does not establish barrier crossing.
 
 ### Important low-rank limitation
 
-If \(r<D\), the Gaussian is constant along the nullspace of \(L^\top\). It forms a ridge extending across those dimensions.
+If $r<D$, the Gaussian is constant along the nullspace of $L^\top$. It forms a ridge extending across those dimensions.
 
 Implement both:
 
 1. `low_rank_ridge`, the exact requested equation.
-2. `localized_low_rank`, with precision \(LL^\top+\sigma_\perp^{-2}I\).
+2. `localized_low_rank`, with precision $LL^\top+\sigma_\perp^{-2}I$.
 
 The second variant prevents an old deformation from extending indefinitely across unrelated trajectories. Evaluate both experimentally.
 
@@ -1363,20 +1360,20 @@ cooldown: 8
 
 Use well-tempered scaling inspired by [Barducci, Bussi and Parrinello](https://arxiv.org/abs/0803.3861):
 
-\[
+```math
 a_{\rm new}=
 \min\left[
 a_{\max},
 a_{\rm pred}\exp(-V_t(\mu)/T_{\rm bias})
 \right].
-\]
+```
 
 Bound the maximum force using
 
-\[
+```math
 \sup_z\|\nabla V_j(z)\|
 \leq\frac{a_j\|L_j\|_2}{\sqrt e}.
-\]
+```
 
 Apply amplitude, force and displacement limits as separately configurable controls.
 
@@ -1404,25 +1401,25 @@ All solvers accept the same `SolverState`, `Oracle`, `SearchBudget`, initializat
 
 ### Common descent
 
-\[
+```math
 z_{t+1}=
 \Pi\left(z_t-\eta_t[g_t+\nabla V_t(z_t)]
 +\sqrt{2\eta_tT_t}\xi_t\right).
-\]
+```
 
-Set \(V=0\) for frozen inference and \(T=0\) for deterministic GD.
+Set $V=0$ for frozen inference and $T=0$ for deterministic GD.
 
 For ULA, use an exponentially annealed temperature over the allocated search budget.
 
 ### Hamiltonian baseline
 
-\[
+```math
 p_{t+1}=(1-\eta d_t)p_t-\eta g_t+u_t,
-\]
+```
 
-\[
+```math
 z_{t+1}=\Pi(z_t+\eta p_{t+1}).
-\]
+```
 
 At a stagnation event, the controller changes damping and applies a bounded momentum intervention. Log injected work and kinetic energy.
 
@@ -1432,11 +1429,11 @@ This is an inspired baseline. A faithful implementation of the learned [SHAPE](h
 
 Maintain the same maximum record count and lifetime policy, using stored centroids and a fixed radial repulsion
 
-\[
+```math
 V_{\rm tabu}(z)=
 \sum_j b_j
 \left[1-\frac{\|z-\mu_j\|^2}{R_j^2}\right]_+^3.
-\]
+```
 
 Tune its strength and radius independently on validation data. No oracle basin labels are exposed to the solver.
 
@@ -1486,10 +1483,10 @@ class OracleLedger:
 
 | Operation | Ledger increment |
 |---|---|
-| Energy for \(B\) candidates | \(B\) energy |
-| Energy and gradient together | \(B\) energy + \(B\) gradient |
-| Cached-gradient HVP | \(B\) HVP |
-| Uncached HVP | \(B\) energy + \(B\) gradient + \(B\) HVP |
+| Energy for $B$ candidates | $B$ energy |
+| Energy and gradient together | $B$ energy + $B$ gradient |
+| Cached-gradient HVP | $B$ HVP |
+| Uncached HVP | $B$ energy + $B$ gradient + $B$ HVP |
 | Six directions, two signs, four radii | 48 energy per state |
 | Eight Lanczos steps from cached graph | 8 HVP per state |
 | Full 16D Hessian from cached graph | 16 HVP per state |
@@ -1510,17 +1507,17 @@ Prefer three simultaneously reported comparison axes:
 
 Initial scalar budget:
 
-\[
+```math
 W=N_E+N_G+2N_H.
-\]
+```
 
 This is an explicit accounting convention. It requires a device-specific calibration sensitivity analysis because actual HVP costs vary.
 
 A complete default intervention from an uncached state costs
 
-\[
+```math
 1+1+2(8)+48=66
-\]
+```
 
 work units before controller and memory overhead.
 
@@ -1548,11 +1545,11 @@ This should be the principal causal experiment.
 
 ### Basin identification
 
-For a recorded trajectory \(z\), define
+For a recorded trajectory $z$, define
 
-\[
+```math
 R(z)=\operatorname{PGD}_{E_\theta}^{L}(z)
-\]
+```
 
 with a fixed relaxation schedule and no memory.
 
@@ -1605,34 +1602,34 @@ For the primary causal test, disable future deposition in all four branches unti
 
 A secondary experiment reenables the common acquisition controller to measure long-run policy behavior.
 
-For sham memory, draw an orthogonal matrix \(Q\) independently of experimental outcomes and transform around the crossing state \(z_c\):
+For sham memory, draw an orthogonal matrix $Q$ independently of experimental outcomes and transform around the crossing state $z_c$:
 
-\[
+```math
 \mu'_j=z_c+Q(\mu_j-z_c),
 \qquad L'_j=QL_j.
-\]
+```
 
 This preserves the initial memory energy, singular values, gradient norm and record distances while rotating their orientation relative to the actual landscape.
 
 The primary outcomes are
 
-\[
+```math
 \Delta_{\rm keep-erase}
 =
 \Pr(S_{\rm keep})-\Pr(S_{\rm erase}),
-\]
+```
 
-\[
+```math
 \Delta_{\rm keep-sham}
 =
 \Pr(S_{\rm keep})-\Pr(S_{\rm sham}),
-\]
+```
 
-\[
+```math
 \Delta_{\rm keep-tabu}
 =
 \Pr(S_{\rm keep})-\Pr(S_{\rm tabu}).
-\]
+```
 
 Report separately:
 
@@ -1654,12 +1651,12 @@ The independent sampling unit is the scene group.
 
 Aggregate search replicates within each scene before computing paired differences. Keep twins and related geometric variants together.
 
-For method pair \(A,B\),
+For method pair $A,B$,
 
-\[
+```math
 d_i=\frac1S\sum_{s=1}^{S}
 \left(y_{i,s}^{A}-y_{i,s}^{B}\right).
-\]
+```
 
 Use 10,000 paired, stratified group bootstrap replicates.
 
@@ -1670,15 +1667,15 @@ Report:
 - Absolute success difference in percentage points.
 - 95% paired bootstrap interval.
 - Paired randomization test under the declared exchangeability assumptions.
-- Holm-adjusted \(p\)-values across prespecified primary contrasts.
+- Holm-adjusted $p$-values across prespecified primary contrasts.
 - Individual model-training seed results.
 
-For Holm adjustment, sort raw \(p\)-values and compute
+For Holm adjustment, sort raw $p$-values and compute
 
-\[
+```math
 p^{\rm adj}_{(i)}
 =\min\left(1,\max_{j\leq i}(m-j+1)p_{(j)}\right).
-\]
+```
 
 For publication, use at least five independent model-training seeds and multiple search seeds per scene, subject to a predeclared power calculation.
 
@@ -1715,7 +1712,7 @@ Report time-to-solution with failures treated as censored observations or use re
 | `test_geometry_property.py` | Randomized symmetry and independent FP64 reference |
 | `test_native_geometry.py` | Native/NumPy statuses identical on admitted fixtures |
 | `test_arm_verifier.py` | Mid-edge collisions despite individually valid endpoint configurations |
-| `test_rrt_connect.py` | Every returned path verifies after fixed-\(K\) serialization |
+| `test_rrt_connect.py` | Every returned path verifies after fixed $K$ serialization |
 | `test_rrt_determinism.py` | Same scene seeds reproduce outputs across OpenMP thread counts |
 | `test_scene_splits.py` | No scene-group, twin, rollout or augmentation leakage |
 | `test_twins.py` | Local derivative equivalence and opposite feasible branches |

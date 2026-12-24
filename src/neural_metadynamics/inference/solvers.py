@@ -27,6 +27,8 @@ from neural_metadynamics.inference.memory import (
     AnisotropicMemoryBank,
     ExplicitTabuBank,
     MemoryGeometry,
+    MemoryRecord,
+    RetentionMode,
 )
 from neural_metadynamics.inference.oracle import InstrumentedEnergyOracle
 from neural_metadynamics.inference.probing import (
@@ -51,6 +53,8 @@ SolverArm = Literal[
     "isotropic_metadynamics",
     "explicit_tabu",
     "heuristic_anisotropic",
+    "adaptive_nmd",
+    "fisher_adaptive_nmd",
     "neural_metadynamics",
     "evolved_nmd",
 ]
@@ -66,6 +70,8 @@ ALL_SOLVER_ARMS: tuple[SolverArm, ...] = (
     "isotropic_metadynamics",
     "explicit_tabu",
     "heuristic_anisotropic",
+    "adaptive_nmd",
+    "fisher_adaptive_nmd",
     "neural_metadynamics",
     "evolved_nmd",
 )
@@ -94,20 +100,21 @@ class SolverConfig:
     residual_bound: float = 1.25
     use_workspace_projection: bool = True
     clearance_eps: float = 1e-5
-    # Stagnation trigger (relative energy drop AND grad RMS, or displacement collapse)
-    stagnation_window: int = 8
-    stagnation_energy_rel: float = 5e-4
-    stagnation_grad_rms: float = 0.08
-    stagnation_disp_tol: float = 0.015
-    intervention_cooldown: int = 10
+    # Stagnation trigger (aligned `window`-step displacement + energy drop)
+    stagnation_window: int = 4
+    stagnation_energy_rel: float = 2e-3
+    stagnation_grad_rms: float = 0.12
+    stagnation_disp_tol: float = 0.085
+    intervention_cooldown: int = 8
     max_restarts: int = 8
-    restart_stagnation_steps: int = 14
-    # Probing parameters (shared identically between probe_and_jump & neural_metadynamics)
-    lanczos_steps: int = 6
-    largest_modes: int = 2
-    smallest_modes: int = 2
-    random_directions: int = 2
-    probe_radii: tuple[float, ...] = (0.04, 0.10, 0.22, 0.44)
+    restart_stagnation_steps: int = 12
+    # Probing parameters (shared identically between probe_and_jump & all memory arms)
+    opening_probe: bool = True
+    lanczos_steps: int = 0
+    largest_modes: int = 1
+    smallest_modes: int = 1
+    random_directions: int = 0
+    probe_radii: tuple[float, ...] = (0.14, 0.34, 0.65, 1.05)
     scale_radii_by_sqrt_k: bool = True
     # Metadynamics & plasticity parameters (default: pure low_rank_ridge matching Theorem 1.4!)
     amplitude_scale: float = 1.5
@@ -116,10 +123,15 @@ class SolverConfig:
     memory_capacity: int = 8
     memory_geometry: MemoryGeometry = "low_rank_ridge"
     perp_width: float = 0.85
-    jump_fraction: float = 0.65
-    noise_multiplier: float = 0.15
+    jump_fraction: float = 0.85
+    noise_multiplier: float = 0.0
     write_threshold: float = 0.35
     force_cap: float = 8.0
+    # Online adaptive forgetting & Fisher step control (H3)
+    fisher_beta: float = 2.0
+    fisher_damping: float = 0.25
+    forget_lr: float = 0.08
+    forget_dist_threshold: float = 0.45
     # Nesterov accelerated gradient (EMS Eq. 10 default mu = 0.30)
     nag_momentum: float = 0.30
     # Event-triggered heavy ball (explicitly distinct from published SHAPE)
@@ -324,6 +336,8 @@ class SolverState:
     last_e: float
     last_intervened: bool = False
     last_deposited: bool = False
+    last_deposited_record: MemoryRecord | None = None
+    use_tabu_override: bool = False
 
     def clone(self) -> SolverState:
         return SolverState(
@@ -350,6 +364,8 @@ class SolverState:
             last_e=self.last_e,
             last_intervened=self.last_intervened,
             last_deposited=self.last_deposited,
+            last_deposited_record=None if self.last_deposited_record is None else self.last_deposited_record.clone(),
+            use_tabu_override=self.use_tabu_override,
         )
 
 
@@ -383,12 +399,22 @@ def init_solver_state(
     momentum = torch.zeros_like(z)
 
     mem_geom: MemoryGeometry = "isotropic" if arm == "isotropic_metadynamics" else cfg.memory_geometry
+    ret_mode: RetentionMode = (
+        "sign_gate"
+        if arm == "adaptive_nmd"
+        else ("fisher_adaptive" if arm == "fisher_adaptive_nmd" else "exponential")
+    )
     mem_bank = AnisotropicMemoryBank(
         capacity=cfg.memory_capacity,
         geometry=mem_geom,
         perp_width=cfg.width_scale if arm == "isotropic_metadynamics" else cfg.perp_width,
         max_amplitude=max(1.0, cfg.amplitude_scale * 2.5),
         max_force=cfg.force_cap,
+        retention_mode=ret_mode,
+        fisher_beta=cfg.fisher_beta,
+        fisher_damping=cfg.fisher_damping,
+        forget_lr=cfg.forget_lr,
+        dist_threshold=cfg.forget_dist_threshold,
     )
     tabu_bank = ExplicitTabuBank(
         capacity=cfg.memory_capacity,
@@ -442,13 +468,14 @@ def _is_stagnated(state: SolverState, grad_rms: float, cfg: SolverConfig) -> boo
     cooldown = cfg.restart_stagnation_steps if state.arm == "ems_restarts" else cfg.intervention_cooldown
     if state.steps_since_int < cooldown:
         return False
-    if len(state.hist_z) < cfg.stagnation_window:
+    w = cfg.stagnation_window
+    if len(state.hist_z) < w + 1:
         return False
-    disp = float((state.hist_z[-1] - state.hist_z[-cfg.stagnation_window]).norm().item())
+    disp = float((state.hist_z[-1] - state.hist_z[-(w + 1)]).norm().item())
     if disp < cfg.stagnation_disp_tol:
         return True
-    if len(state.hist_e) >= cfg.stagnation_window:
-        e_old = state.hist_e[-cfg.stagnation_window]
+    if len(state.hist_e) >= w + 1:
+        e_old = state.hist_e[-(w + 1)]
         e_now = state.hist_e[-1]
         rel_drop = (e_old - e_now) / max(1.0, abs(e_old))
         return rel_drop < cfg.stagnation_energy_rel and grad_rms < cfg.stagnation_grad_rms
@@ -509,6 +536,7 @@ def step_solver_once(
     """
     state.last_intervened = False
     state.last_deposited = False
+    state.last_deposited_record = None
     if state.solved or state.step >= max_steps:
         return False
     if not oracle.budget.can_afford(energy=1, gradient=1):
@@ -531,21 +559,35 @@ def step_solver_once(
     e_val = float(e_t[0].item())
     state.last_e = e_val
     state.hist_e.append(e_val)
-    if len(state.hist_e) > cfg.stagnation_window + 2:
+    if len(state.hist_e) > cfg.stagnation_window + 3:
         state.hist_e.pop(0)
 
     g_tot = g_e.clone()
-    uses_aniso_mem = arm in (
+    uses_aniso_mem = (not state.use_tabu_override) and arm in (
         "isotropic_metadynamics",
         "heuristic_anisotropic",
+        "adaptive_nmd",
+        "fisher_adaptive_nmd",
         "neural_metadynamics",
         "evolved_nmd",
     )
+    uses_tabu_mem = state.use_tabu_override or arm == "explicit_tabu"
     if uses_aniso_mem and state.mem_bank.records:
+        # Online adaptive forgetting (Theorem 2.5 sign gate / route-event Fisher control)
+        if state.mem_bank.retention_mode in ("adaptive", "fisher_adaptive", "sign_gate"):
+            if state.mem_bank.retention_mode == "fisher_adaptive" and len(state.hist_z) >= 3 and len(state.hist_e) >= 3:
+                w_len = min(len(state.hist_z), len(state.hist_e))
+                hist_cat = torch.cat(state.hist_z[-w_len:], dim=0)
+                hist_e_t = torch.tensor(state.hist_e[-w_len:], device=device, dtype=torch.float32)
+                v_hist, _ = state.mem_bank.energy_and_grad(hist_cat, state.step)
+                state.mem_bank.update_fisher_from_samples(
+                    hist_cat, hist_e_t + v_hist.float(), state.step, ema_decay=0.6, current_z=state.z
+                )
+            state.mem_bank.adapt_retentions(state.z, g_e, e_val, state.step)
         _, g_mem = state.mem_bank.energy_and_grad(state.z, state.step)
         oracle.budget.charge(memory=1, strict=False)
         g_tot = g_tot + g_mem
-    elif arm == "explicit_tabu" and state.tabu_bank.centers:
+    elif uses_tabu_mem and state.tabu_bank.centers:
         _, g_tabu = state.tabu_bank.energy_and_grad(state.z, state.step)
         oracle.budget.charge(memory=1, strict=False)
         g_tot = g_tot + g_tabu
@@ -553,9 +595,21 @@ def step_solver_once(
     d_dim = int(state.z.numel())
     g_rms = float(g_e.norm().item()) / math.sqrt(float(d_dim))
     stagnated = _is_stagnated(state, g_rms, cfg)
+    is_probing_arm = arm in (
+        "probe_and_jump",
+        "learned_probe_and_jump",
+        "heuristic_anisotropic",
+        "adaptive_nmd",
+        "fisher_adaptive_nmd",
+        "neural_metadynamics",
+        "evolved_nmd",
+    )
+    trigger_probe = stagnated or (
+        cfg.opening_probe and is_probing_arm and state.step == 0 and state.interventions == 0
+    )
 
     # ---- Event-triggered interventions (COMPLETE transition -> verify & return, ZERO stale grad!) ----
-    if stagnated:
+    if trigger_probe:
         if arm == "ems_restarts" and state.restarts_used < cfg.max_restarts:
             state.z = adapter.project(
                 0.55 * torch.randn(state.z.shape, device=device, dtype=dtype, generator=gen)
@@ -602,16 +656,18 @@ def step_solver_once(
 
         elif arm == "isotropic_metadynamics":
             if allow_memory_writes:
-                state.mem_bank.deposit(
+                dep_rec = state.mem_bank.deposit(
                     state.z,
                     None,
                     cfg.amplitude_scale,
                     cfg.lifetime_scale,
                     state.step,
                     iso_width=cfg.width_scale,
+                    birth_energy=e_val,
                 )
                 state.peak_mem = max(state.peak_mem, len(state.mem_bank.records))
                 state.last_deposited = True
+                state.last_deposited_record = dep_rec
             jitter = 0.025 * torch.randn(state.z.shape, device=device, dtype=dtype, generator=gen)
             state.z = adapter.project(state.z + jitter)
             state.interventions += 1
@@ -626,25 +682,33 @@ def step_solver_once(
             "probe_and_jump",
             "learned_probe_and_jump",
             "heuristic_anisotropic",
+            "adaptive_nmd",
+            "fisher_adaptive_nmd",
             "neural_metadynamics",
             "evolved_nmd",
         ):
             r_cnt_cfg = len(cfg.probe_radii)
-            # Dynamic admission check using the oracle budget's exact hvp_weight
+            # Zero-waste admission check: under Haar O(D), ensure at least 2 Lanczos + 2 random dirs
+            eff_lanczos = cfg.lanczos_steps if not adapter.is_haar else max(3, cfg.lanczos_steps)
+            eff_rand = cfg.random_directions if not adapter.is_haar else max(2, cfg.random_directions)
+            need_hvp = eff_lanczos if (eff_lanczos > 0 and (cfg.largest_modes > 0 or cfg.smallest_modes > 0)) else 0
+            need_eg = 1 if need_hvp > 0 else 0
             if oracle.budget.can_afford(
-                energy=1 + 2 * r_cnt_cfg, gradient=1, hvp=cfg.lanczos_steps
+                energy=need_eg + 2 * r_cnt_cfg, gradient=need_eg, hvp=need_hvp
             ):
                 try:
                     probes = run_nonlocal_probes(
                         oracle,
                         state.z,
-                        lanczos_steps=cfg.lanczos_steps,
+                        lanczos_steps=eff_lanczos,
                         largest_modes=cfg.largest_modes,
                         smallest_modes=cfg.smallest_modes,
-                        random_directions=cfg.random_directions,
+                        random_directions=eff_rand,
                         base_radii=cfg.probe_radii,
                         residual_bound=cfg.residual_bound,
                         scale_radii_by_sqrt_k=cfg.scale_radii_by_sqrt_k,
+                        include_smooth_modes=not adapter.is_haar,
+                        precomputed_eg=(e_t, g_e),
                         project_fn=adapter.project,
                         generator=gen,
                     )
@@ -652,21 +716,39 @@ def step_solver_once(
                     return False
 
                 if probes.has_probes and probes.probe_energies.numel() > 0:
+                    prev_stag_steps = state.steps_since_int  # Preserve real stagnation count for BarrierNet!
                     state.interventions += 1
                     state.steps_since_int = 0
                     state.last_intervened = True
                     m_dir, r_cnt = probes.probe_energies.shape
 
-                    # Optionally evaluate probes under effective memory-modified energy (for Cloning!)
+                    # Consistent effective baseline across ALL memory arms (eliminates H3 probe confound!)
+                    flat_pts = probes.probe_points.reshape(m_dir * r_cnt, state.z.shape[1], state.z.shape[2])
                     eff_e = probes.probe_energies.clone()
-                    if use_memory_in_probes:
-                        flat_pts = probes.probe_points.reshape(m_dir * r_cnt, state.z.shape[1], state.z.shape[2])
-                        if uses_aniso_mem and state.mem_bank.records:
-                            v_p, _ = state.mem_bank.energy_and_grad(flat_pts, state.step)
+                    base_eff_e = probes.base_energy
+                    if uses_aniso_mem and state.mem_bank.records:
+                        v_p, _ = state.mem_bank.energy_and_grad(flat_pts, state.step)
+                        v_base_t, _ = state.mem_bank.energy_and_grad(state.z, state.step)
+                        if use_memory_in_probes or uses_aniso_mem:
                             eff_e = eff_e + v_p.view(m_dir, r_cnt)
-                        elif arm == "explicit_tabu" and state.tabu_bank.centers:
-                            v_t, _ = state.tabu_bank.energy_and_grad(flat_pts, state.step)
-                            eff_e = eff_e + v_t.view(m_dir, r_cnt)
+                            base_eff_e = base_eff_e + float(v_base_t[0].item())
+                        if state.mem_bank.retention_mode == "fisher_adaptive":
+                            sample_pts = torch.cat([state.z, flat_pts], dim=0)
+                            sample_e = torch.cat(
+                                [
+                                    torch.tensor([probes.base_energy], device=device, dtype=dtype) + v_base_t,
+                                    (probes.probe_energies.reshape(-1) + v_p),
+                                ],
+                                dim=0,
+                            )
+                            state.mem_bank.update_fisher_from_samples(
+                                sample_pts, sample_e, state.step, ema_decay=0.25, current_z=state.z
+                            )
+                    elif uses_tabu_mem and state.tabu_bank.centers:
+                        v_t, _ = state.tabu_bank.energy_and_grad(flat_pts, state.step)
+                        v_tb, _ = state.tabu_bank.energy_and_grad(state.z, state.step)
+                        eff_e = eff_e + v_t.view(m_dir, r_cnt)
+                        base_eff_e = base_eff_e + float(v_tb[0].item())
 
                     rem_frac = (
                         oracle.budget.remaining_work() / oracle.budget.max_work
@@ -681,7 +763,7 @@ def step_solver_once(
                                 rem_frac,
                                 float(len(state.mem_bank.records)) / max(1.0, float(cfg.memory_capacity)),
                                 min(5.0, g_rms),
-                                min(5.0, float(state.steps_since_int) / 10.0),
+                                min(5.0, float(prev_stag_steps) / 10.0),
                             ]],
                             device=device,
                             dtype=dtype,
@@ -699,7 +781,7 @@ def step_solver_once(
                         target_z = probes.probe_points[best_d, best_r].unsqueeze(0)
                         jump_frac = float(pred.jump_fraction[0].item())
 
-                        if arm == "neural_metadynamics" and allow_memory_writes:
+                        if arm == "neural_metadynamics" and allow_memory_writes and not state.use_tabu_override:
                             write_p = float(torch.sigmoid(pred.write_logit[0]).item())
                             if write_p >= cfg.write_threshold:
                                 l_mat = BarrierGeometryNet.build_precision_factor(
@@ -707,26 +789,37 @@ def step_solver_once(
                                     pred.basis_weights,
                                     pred.widths * (cfg.width_scale / 0.28),
                                 )[0]
-                                state.mem_bank.deposit(
+                                dep_rec = state.mem_bank.deposit(
                                     state.z,
                                     l_mat,
                                     float(pred.amplitude[0].item()) * cfg.amplitude_scale,
                                     float(pred.lifetime[0].item()) * (cfg.lifetime_scale / 48.0),
                                     state.step,
+                                    birth_energy=e_val,
+                                    route_tangent=probes.signed_directions[best_d],
                                 )
                                 state.peak_mem = max(state.peak_mem, len(state.mem_bank.records))
                                 state.last_deposited = True
+                                state.last_deposited_record = dep_rec
                         state.z = adapter.project((1.0 - jump_frac) * state.z + jump_frac * target_z)
                     else:
-                        delta_e = eff_e - probes.base_energy
-                        score = -delta_e + 0.05 * probes.radii.view(1, r_cnt)
+                        delta_e = eff_e - base_eff_e
+                        score = -delta_e
                         score = score.masked_fill(~probes.candidate_mask[0].unsqueeze(-1), -1e9)
                         flat_idx = int(score.argmax().item())
                         best_d, best_r = divmod(flat_idx, r_cnt)
+                        best_delta = float(delta_e[best_d, best_r].item())
+                        ridge_crossed = (
+                            best_r > 0
+                            and float((eff_e[best_d, best_r] - eff_e[best_d, best_r - 1]).item()) < -1e-4
+                        )
                         target_z = probes.probe_points[best_d, best_r].unsqueeze(0)
 
                         if arm == "probe_and_jump":
-                            state.z = target_z.clone()
+                            if best_delta < -1e-4 or ridge_crossed:
+                                state.z = target_z.clone()
+                            else:
+                                state.z = adapter.project(0.75 * state.z + 0.25 * target_z)
                         else:
                             v_esc = probes.signed_directions[best_d]
                             r_esc = float(probes.radii[best_r].item())
@@ -746,22 +839,53 @@ def step_solver_once(
                                     rem_frac=rem_frac,
                                     interventions=state.interventions,
                                     disp=disp_now,
-                                    stag_steps=state.steps_since_int,
+                                    stag_steps=prev_stag_steps,
                                 )
                                 oracle.budget.charge(controller=1, strict=False)
                             else:
                                 amp_m, wid_m, life_m, jf, wp = 1.0, 1.0, 1.0, cfg.jump_fraction, 1.0
 
-                            if allow_memory_writes and wp >= cfg.write_threshold:
+                            if allow_memory_writes and not state.use_tabu_override and wp >= cfg.write_threshold:
                                 sigma_esc = max(0.05, 0.55 * r_esc * (cfg.width_scale / 0.28) * wid_m)
                                 l_col = (v_esc / sigma_esc).unsqueeze(-1)
                                 amp = cfg.amplitude_scale * max(0.6, barrier_h * 1.5) * amp_m
-                                state.mem_bank.deposit(
-                                    state.z, l_col, amp, cfg.lifetime_scale * life_m, state.step
+                                dep_rec = state.mem_bank.deposit(
+                                    state.z,
+                                    l_col,
+                                    amp,
+                                    cfg.lifetime_scale * life_m,
+                                    state.step,
+                                    birth_energy=e_val,
+                                    route_tangent=v_esc,
                                 )
                                 state.peak_mem = max(state.peak_mem, len(state.mem_bank.records))
                                 state.last_deposited = True
-                            state.z = adapter.project((1.0 - jf) * state.z + jf * target_z)
+                                state.last_deposited_record = dep_rec
+                                # Initialize Fisher ONLY for newly deposited record (never reset old records!)
+                                if state.mem_bank.retention_mode == "fisher_adaptive":
+                                    dep_idx = next(
+                                        (i for i, r_it in enumerate(state.mem_bank.records) if r_it is dep_rec),
+                                        len(state.mem_bank.records) - 1,
+                                    )
+                                    sample_pts = torch.cat([state.z, flat_pts], dim=0)
+                                    v_all, _ = state.mem_bank.energy_and_grad(sample_pts, state.step)
+                                    raw_all = torch.cat(
+                                        [
+                                            torch.tensor([probes.base_energy], device=device, dtype=dtype),
+                                            probes.probe_energies.reshape(-1),
+                                        ],
+                                        dim=0,
+                                    )
+                                    state.mem_bank.update_fisher_from_samples(
+                                        sample_pts,
+                                        raw_all + v_all,
+                                        state.step,
+                                        ema_decay=0.0,
+                                        record_indices=[dep_idx],
+                                        current_z=state.z,
+                                    )
+                            eff_jf = jf if (best_delta < -1e-4 or ridge_crossed) else min(0.35, jf)
+                            state.z = adapter.project((1.0 - eff_jf) * state.z + eff_jf * target_z)
 
                     # Complete transition: verify immediately & return WITHOUT stale gradient!
                     state.step += 1

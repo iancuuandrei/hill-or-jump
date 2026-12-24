@@ -46,17 +46,64 @@ def project_norm_ball(z: Tensor, radius: float) -> Tensor:
     return (flat * scale).view(orig)
 
 
+def _smooth_trajectory_modes(
+    k_pts: int, d_coord: int, device: torch.device, dtype: torch.dtype
+) -> list[Tensor]:
+    """Low-frequency SE(2)-invariant collective trajectory modes (arch, plateau, S-bend, coupled S).
+
+    Strictly disabled under hidden Haar O(D) transformations (`include_smooth_modes=False`).
+    """
+    if d_coord != 2 or k_pts < 2:
+        return []
+    t = torch.arange(1, k_pts + 1, device=device, dtype=dtype) / float(k_pts + 1)
+    raw_modes: list[Tensor] = []
+
+    # Mode 1: lateral arch sin(pi t) — clears U-traps and single central obstacles
+    m1 = torch.zeros((k_pts, d_coord), device=device, dtype=dtype)
+    m1[:, 1] = torch.sin(math.pi * t)
+    raw_modes.append(m1.reshape(-1))
+
+    # Mode 2: flat-topped lateral plateau min(1, 3t, 3(1-t)) — threads narrow horizontal passages
+    m2 = torch.zeros((k_pts, d_coord), device=device, dtype=dtype)
+    m2[:, 1] = torch.minimum(torch.minimum(torch.ones_like(t), 3.0 * t), 3.0 * (1.0 - t))
+    raw_modes.append(m2.reshape(-1))
+
+    # Mode 3: coupled longitudinal + lateral S-bend (Astra Round-3 discovery for nested_s_corridor!)
+    # Coordinates x-shift b * sin(2 pi t) * sin^10(pi t) with lateral S-bend a * sin(2 pi t)
+    m3 = torch.zeros((k_pts, d_coord), device=device, dtype=dtype)
+    sin2 = torch.sin(2.0 * math.pi * t)
+    m3[:, 0] = 0.9 * sin2 * (torch.sin(math.pi * t) ** 10)
+    m3[:, 1] = sin2
+    raw_modes.append(m3.reshape(-1))
+
+    # Mode 4: pure lateral S-bend orthogonalized against Mode 3 (handles reversed S-baffles)
+    m4 = torch.zeros((k_pts, d_coord), device=device, dtype=dtype)
+    m4[:, 0] = -0.9 * sin2 * (torch.sin(math.pi * t) ** 10)
+    m4[:, 1] = sin2
+    raw_modes.append(m4.reshape(-1))
+
+    # Normalize & deduplicate cleanly (keep non-orthogonal distinct physical directions normalized!)
+    modes: list[Tensor] = []
+    for v in raw_modes:
+        nrm = float(v.norm().item())
+        if nrm > 1e-8:
+            modes.append(v / nrm)
+    return modes
+
+
 def run_nonlocal_probes(
     oracle: InstrumentedEnergyOracle,
     z: Tensor,
     *,
-    lanczos_steps: int = 6,
-    largest_modes: int = 2,
-    smallest_modes: int = 2,
-    random_directions: int = 2,
-    base_radii: tuple[float, ...] = (0.04, 0.10, 0.22, 0.44),
+    lanczos_steps: int = 3,
+    largest_modes: int = 1,
+    smallest_modes: int = 1,
+    random_directions: int = 1,
+    base_radii: tuple[float, ...] = (0.14, 0.34, 0.65, 1.05),
     residual_bound: float = 1.25,
     scale_radii_by_sqrt_k: bool = True,
+    include_smooth_modes: bool = True,
+    precomputed_eg: tuple[Tensor, Tensor] | None = None,
     project_fn: ProjectFn | None = None,
     generator: torch.Generator | None = None,
 ) -> ProbeResult:
@@ -73,19 +120,45 @@ def run_nonlocal_probes(
     dtype = oracle.dtype
     proj = project_fn if project_fn is not None else (lambda t: project_residual(t, bound=residual_bound))
 
-    e0_t, g0, spec = randomized_lanczos(
-        oracle,
-        z,
-        steps=lanczos_steps,
-        largest_modes=largest_modes,
-        smallest_modes=smallest_modes,
-        generator=generator,
-        strict=True,
-    )
+    if lanczos_steps > 0 and (largest_modes > 0 or smallest_modes > 0):
+        e0_t, g0, spec = randomized_lanczos(
+            oracle,
+            z,
+            steps=lanczos_steps,
+            largest_modes=largest_modes,
+            smallest_modes=smallest_modes,
+            generator=generator,
+            strict=True,
+        )
+        eig_vecs = spec.eigenvectors
+        eig_vals = spec.eigenvalues
+    else:
+        # Zero-waste path: reuse already-computed (E, G) with ZERO extra oracle or HVP calls!
+        if precomputed_eg is not None:
+            e0_t, g0 = precomputed_eg
+        else:
+            e0_t, g0 = oracle.energy_and_grad(z, strict=True)
+        eig_vecs = torch.zeros((0, d_dim), device=device, dtype=dtype)
+        eig_vals = torch.zeros((0,), device=device, dtype=dtype)
     e0 = float(e0_t[0].item())
 
-    dirs: list[Tensor] = [spec.eigenvectors[i] for i in range(spec.eigenvectors.shape[0])]
-    curvs: list[float] = [float(spec.eigenvalues[i].item()) for i in range(spec.eigenvalues.shape[0])]
+    dirs: list[Tensor] = []
+    curvs: list[float] = []
+
+    if include_smooth_modes:
+        # Prepend SE(2)-invariant collective arch, plateau & coupled S-bend modes (off under Haar!)
+        for sm in _smooth_trajectory_modes(k_pts, d_coord, device, dtype):
+            dirs.append(sm)
+            curvs.append(0.0)
+
+    for i in range(eig_vecs.shape[0]):
+        v_eig = eig_vecs[i]
+        for prev in dirs:
+            v_eig = v_eig - torch.dot(prev, v_eig) * prev
+        vn = float(v_eig.norm().item())
+        if vn > 1e-6:
+            dirs.append(v_eig / vn)
+            curvs.append(float(eig_vals[i].item()))
 
     for _ in range(random_directions):
         rv = torch.randn((d_dim,), device=device, dtype=dtype, generator=generator)
@@ -138,7 +211,7 @@ def run_nonlocal_probes(
             radial_features=rf,
             candidate_scalars=cs,
             candidate_mask=cm,
-            eigenvalues=spec.eigenvalues,
+            eigenvalues=eig_vals,
         )
 
     m_dir = max_pairs * 2
@@ -184,5 +257,5 @@ def run_nonlocal_probes(
         radial_features=radial_features,
         candidate_scalars=candidate_scalars,
         candidate_mask=cand_valid,
-        eigenvalues=spec.eigenvalues,
+        eigenvalues=eig_vals,
     )

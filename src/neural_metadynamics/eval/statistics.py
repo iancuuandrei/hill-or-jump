@@ -27,15 +27,22 @@ class ContrastSummary:
 
 
 def exact_paired_sign_pvalue(deltas: NDArray[np.float64], tol: float = 1e-12) -> tuple[float, int, int]:
-    """Exact two-sided paired sign / McNemar binomial p-value (safe on small or degenerate binary samples)."""
+    """Exact two-sided paired sign / McNemar binomial p-value (overflow-safe in log-space for any N)."""
     n_pos = int(np.sum(deltas > tol))
     n_neg = int(np.sum(deltas < -tol))
     n_disc = n_pos + n_neg
     if n_disc == 0:
         return 1.0, 0, 0
     k = min(n_pos, n_neg)
-    # Exact two-sided binomial tail 2 * sum_{i=0..k} C(n, i) * 2^-n
-    tail = sum(math.comb(n_disc, i) for i in range(k + 1)) * (0.5**n_disc)
+    # Overflow-safe log-space exact binomial tail: 2 * sum_{i=0..k} exp(lgamma(n+1) - lgamma(i+1) - lgamma(n-i+1) - n log 2)
+    log2_n = float(n_disc) * math.log(2.0)
+    lg_n1 = math.lgamma(n_disc + 1)
+    log_terms = [
+        lg_n1 - math.lgamma(i + 1) - math.lgamma(n_disc - i + 1) - log2_n
+        for i in range(k + 1)
+    ]
+    m_log = max(log_terms)
+    tail = math.exp(m_log) * sum(math.exp(lt - m_log) for lt in log_terms)
     return min(1.0, 2.0 * tail), n_pos, n_neg
 
 

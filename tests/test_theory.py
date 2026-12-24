@@ -384,3 +384,102 @@ def test_prop4_eqm_field_invariance_and_covariance_bridge():
     assert gen(qf, base)(xx, tt).abs() < 1e-10
     lhs = gen(lambda x, t: qf(x, t) * phi(x, t), base)(xx, tt) / qf(xx, tt)
     assert (lhs - gen(phi, lambda x, t: base(x, t) - d(V_h)(x, t))(xx, tt)).abs() < 1e-9
+
+
+# ---------- 9. Theorem 2.5 (Adaptive Forgetting Dominance) & Proposition 4.6 (Fisher Info) ----------
+def test_thm25_adaptive_forgetting_dominance_and_prop46_fisher_fp64():
+    """FP64 verification of Theorem 2.5(i)-(iv) and Proposition 4.6 Fisher identity."""
+    # (i) Pathwise dominance on a 1D folded-route triple well under shared Gaussian noise.
+    # Drift b(x) = -U'(x) has traps at A=-1, B=1, goal G=4, ridges r1=0, r2=2.25.
+    # A folded-route hill exerts positive escape push near [A, B] and opposing push near [B, r2].
+    def r_mem(x: np.ndarray) -> np.ndarray:
+        return 1.35 * np.exp(-0.5 * ((x + 0.55) / 0.55) ** 2) - 1.65 * np.exp(
+            -0.5 * ((x - 1.85) / 0.50) ** 2
+        )
+
+    eta = 0.025
+    # Verify monotone step map condition on [-1.5, 4.5]: d/dx [x + eta * (b(x) + max(r(x), 0))] > 0
+    grid = np.linspace(-1.5, 4.5, 6001)
+    step_map = grid + eta * (-DU(grid) + np.maximum(r_mem(grid), 0.0))
+    assert np.all(np.diff(step_map) > 0.0), "Sign-gate step map must be strictly monotone!"
+
+    rng = np.random.default_rng(20261225)
+    n_paths, n_steps = 256, 220
+    noises = rng.normal(0.0, 0.14, size=(n_steps, n_paths))
+    x0 = np.full(n_paths, B, dtype=np.float64)
+
+    def _sim(mode: str, lam_const: float = 0.0, tau: float = 35.0) -> tuple[np.ndarray, np.ndarray]:
+        xs = np.empty((n_steps + 1, n_paths), dtype=np.float64)
+        xs[0] = x0
+        for t in range(n_steps):
+            x = xs[t]
+            rm = r_mem(x)
+            if mode == "sign_gate":
+                lam = (rm >= 0.0).astype(np.float64)
+            elif mode == "const":
+                lam = np.full_like(x, lam_const)
+            elif mode == "exp":
+                lam = np.full_like(x, math.exp(-t / tau))
+            else:
+                raise ValueError(mode)
+            xs[t + 1] = np.clip(x + eta * (-DU(x) + lam * rm) + noises[t], -1.45, 4.45)
+        # Success-before-return: hits x >= G - 0.35 before returning to x <= A + 0.35
+        hit_g = np.argmax(xs >= G - 0.35, axis=0)
+        any_g = np.any(xs >= G - 0.35, axis=0)
+        hit_a = np.argmax(xs <= A + 0.35, axis=0)
+        any_a = np.any(xs <= A + 0.35, axis=0)
+        ok = any_g & (~any_a | (hit_g < hit_a))
+        return xs, ok
+
+    y_sg, ok_sg = _sim("sign_gate")
+    for label, mode, val in [
+        ("erase", "const", 0.0),
+        ("half", "const", 0.5),
+        ("constant", "const", 1.0),
+        ("exp_fast", "exp", 15.0),
+        ("exp_slow", "exp", 60.0),
+    ]:
+        x_cmp, ok_cmp = _sim(mode, lam_const=val, tau=val)
+        # Exact pathwise dominance: y_n >= x_n everywhere (zero violations!)
+        assert np.all(y_sg >= x_cmp - 1e-12), f"Pathwise dominance violated against {label}!"
+        # Success-before-return inclusion: every path solved by cmp is solved by sign_gate
+        assert np.all(ok_sg[ok_cmp]), f"Success inclusion violated against {label}!"
+        assert float(ok_sg.mean()) >= float(ok_cmp.mean())
+
+    # (iii)-(iv) Macrostate separation & predetermined exponential lifetime iff
+    u_gap = U(R2) - U(A)
+    a_hill = 1.3
+    lam_guard = u_gap / a_hill
+    assert 0.0 < lam_guard < 1.0
+    # Narrow corridor ceiling lam_corr = k*w / f(w) < lam_guard for small w
+    k_corr, f_wall = 4.0, 2.5
+    w_narrow = 0.15
+    lam_corr = (k_corr * w_narrow) / f_wall
+    assert 0.0 < lam_corr < lam_guard
+    # No constant lambda satisfies both lambda > lam_guard and lambda <= lam_corr
+    lams = np.linspace(0.0, 1.0, 1001)
+    assert not np.any((lams > lam_guard) & (lams <= lam_corr))
+    # Exponential lifetime feasibility iff t_B * ln(1/lam_corr) < t_C * ln(1/lam_guard)
+    t_b, t_c_fast, t_c_slow = 10.0, 11.0, 40.0
+    assert not (t_b * math.log(1.0 / lam_corr) < t_c_fast * math.log(1.0 / lam_guard))
+    assert t_b * math.log(1.0 / lam_corr) < t_c_slow * math.log(1.0 / lam_guard)
+    tau_mid = 0.5 * (t_b / math.log(1.0 / lam_guard) + t_c_slow / math.log(1.0 / lam_corr))
+    assert math.exp(-t_b / tau_mid) > lam_guard and math.exp(-t_c_slow / tau_mid) <= lam_corr
+
+    # Proposition 4.6: d^2/dlambda^2 log Z(beta * lambda) = beta^2 * Var_{p_lambda}[B] >= 0 (exact FP64 AD)
+    beta = 1.75
+    p_base_t = torch.tensor([0.12, 0.25, 0.18, 0.30, 0.15], dtype=torch.float64)
+    b_vals_t = torch.tensor([0.4, 1.8, 0.1, 2.6, 1.1], dtype=torch.float64)
+
+    def log_z_t(lam_t: torch.Tensor) -> torch.Tensor:
+        return torch.log(torch.sum(p_base_t * torch.exp(-beta * lam_t * b_vals_t)))
+
+    for lam_v in (0.0, 0.35, 0.9):
+        w = p_base_t * torch.exp(-beta * lam_v * b_vals_t)
+        w = w / w.sum()
+        mean_b = float((w * b_vals_t).sum().item())
+        var_b = float((w * (b_vals_t - mean_b).pow(2)).sum().item())
+        d1_t, d2_t = grad_hess(log_z_t, lam_v)
+        assert abs(float(d1_t.item()) - (-beta * mean_b)) < 1e-12
+        assert abs(float(d2_t.item()) - (beta * beta * var_b)) < 1e-12
+        assert float(d2_t.item()) >= 0.0

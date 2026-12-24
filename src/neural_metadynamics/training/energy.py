@@ -63,6 +63,11 @@ def _compute_lr_mult(step: int, total_steps: int, warmup_steps: int, min_lr_rati
     return min_lr_ratio + 0.5 * (1.0 - min_lr_ratio) * (1.0 + math.cos(math.pi * prog))
 
 
+def _compute_ema_decay(step: int, target_decay: float) -> float:
+    """Warmup EMA decay so short runs (smoke/dev) do not stay frozen near random initialization."""
+    return min(target_decay, float(step + 1) / float(step + 10))
+
+
 def _foreach_ema_update(ema_params: Sequence[Tensor], model_params: Sequence[Tensor], decay: float) -> None:
     with torch.no_grad():
         torch._foreach_mul_(list(ema_params), decay)
@@ -257,9 +262,17 @@ def train_energy_transformer(
         saved_model = copy.deepcopy(model.state_dict())
         saved_ema = copy.deepcopy(ema_model.state_dict())
         saved_opt = copy.deepcopy(opt.state_dict())
+        # Snapshot exact pre-warmup AdamW moment & step tensors so CUDA Graph resume preserves history!
+        saved_opt_tensors: dict[Tensor, dict[str, Tensor]] = {
+            p: {k_st: v_st.detach().clone() for k_st, v_st in st.items() if isinstance(v_st, Tensor)}
+            for p, st in opt.state.items()
+        }
         try:
             model.train()
             loss_acc_buf = torch.zeros((), device=dev, dtype=torch.float32)
+            # Ensure optimizer param groups share the live lr_tensor address even after checkpoint load
+            for pg in opt.param_groups:
+                pg["lr"] = lr_tensor
             # Allocate persistent .grad buffers before capture
             opt.zero_grad(set_to_none=False)
             for p in model_params:
@@ -286,7 +299,6 @@ def train_energy_transformer(
             def _update_body() -> None:
                 torch.nn.utils.clip_grad_norm_(model_params, cfg.grad_clip_norm, foreach=True)
                 opt.step()
-                _foreach_ema_update(ema_params, model_params, cfg.ema_decay)
                 opt.zero_grad(set_to_none=False)
 
             def _reset_state_in_place() -> None:
@@ -300,16 +312,18 @@ def train_energy_transformer(
                             p.grad = torch.zeros_like(p)
                         else:
                             p.grad.zero_()
-                    # Preserve allocated AdamW state buffers in-place for CUDA Graph address stability!
+                    # Restore pre-warmup AdamW buffers IN PLACE (preserving resumed moments & CUDA Graph addresses!)
                     for p in model_params:
                         st = opt.state.get(p)
-                        if st:
-                            if "step" in st and isinstance(st["step"], Tensor):
-                                st["step"].zero_()
-                            if "exp_avg" in st and isinstance(st["exp_avg"], Tensor):
-                                st["exp_avg"].zero_()
-                            if "exp_avg_sq" in st and isinstance(st["exp_avg_sq"], Tensor):
-                                st["exp_avg_sq"].zero_()
+                        if not st:
+                            continue
+                        saved_p = saved_opt_tensors.get(p)
+                        for buf_key in ("step", "exp_avg", "exp_avg_sq"):
+                            if buf_key in st and isinstance(st[buf_key], Tensor):
+                                if saved_p is not None and buf_key in saved_p:
+                                    st[buf_key].copy_(saved_p[buf_key].to(device=st[buf_key].device, dtype=st[buf_key].dtype))
+                                else:
+                                    st[buf_key].zero_()
                 assert loss_acc_buf is not None
                 loss_acc_buf.zero_()
 
@@ -357,6 +371,7 @@ def train_energy_transformer(
 
     for step in range(start_step + 1, cfg.steps + 1):
         lr_val = cfg.lr * _compute_lr_mult(step, cfg.steps, warmup_steps, cfg.min_lr_ratio)
+        eff_ema = _compute_ema_decay(step, cfg.ema_decay)
         if used_graphs:
             assert micro_graph is not None and update_graph is not None and loss_acc_buf is not None
             lr_tensor.fill_(lr_val)
@@ -364,6 +379,7 @@ def train_energy_transformer(
             for _ in range(accum_steps):
                 micro_graph.replay()
             update_graph.replay()
+            _foreach_ema_update(ema_params, model_params, eff_ema)
             loss_ring_dev.add_(loss_acc_buf)
             loss_ring_cnt += 1
         else:
@@ -392,7 +408,7 @@ def train_energy_transformer(
                 step_loss_dev.add_(scaled.detach())
             torch.nn.utils.clip_grad_norm_(model_params, cfg.grad_clip_norm, foreach=True)
             opt.step()
-            _foreach_ema_update(ema_params, model_params, cfg.ema_decay)
+            _foreach_ema_update(ema_params, model_params, eff_ema)
             loss_ring_dev.add_(step_loss_dev)
             loss_ring_cnt += 1
 

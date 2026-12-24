@@ -1,17 +1,17 @@
-# Neural Metadynamics — experimental protocol v1.0
+# Experimental Protocol — `hill-or-jump`
+
+> **TL;DR:** Complete execution protocol for `configs/smoke.yaml`, `configs/dev.yaml`, and `configs/paper.yaml` — covering dataset splits, Gate G2 qualification, matched-budget 11-arm comparisons, the 5-branch Crucial Cloning Test, CMA-ES / GP evolution, `OGBench PointMaze`, and Holm–Bonferroni statistical inference. For a quick overview, see [`README.md`](../README.md).
 
 **Primary scientific question:** Can an inference-time controller learn nonlocal barrier geometry and use persistent, selective energy modifications to solve problems that equally expensive memoryless search cannot?
 
-The experiment should distinguish four separate contributions.
+The protocol separates four independent empirical questions:
 
-1. Local curvature is insufficient to identify escape geometry.
-2. Nonlocal probes provide useful information about barriers.
-3. Learned interventions exploit that information better than fixed rules.
-4. Retaining those interventions after escape improves subsequent reasoning.
+1. Whether no uniform one-shot local second-order rule suffices across barrier scales (verified analytically and via `Geometric Twins`).
+2. Whether nonlocal probes provide actionable barrier geometry beyond local curvature.
+3. Whether learned interventions outperform fixed heuristics at matched oracle and wall-clock budgets.
+4. Whether retaining persistent landscape memory *after* escape outperforms erasing it (`Keep` vs `Erase`, `Sham`, `Sham-Local`, and `Tabu`).
 
-Each contribution must survive its own falsification test. The fourth is the flagship claim.
-
-I inspected the original pilot reports, the current native SAT implementation, the Fin-JEPA figure generator and the relevant papers. I also independently calculated the Gaussian phase boundary and paired statistical power. The following is a proposed preregistration. No files were created or edited, and no new training or GPU benchmark was performed.
+Each question has its own falsification test and pre-registered stop/pivot gate (see [`paper/CLAIM_AUDIT.md`](../paper/CLAIM_AUDIT.md)).
 
 ---
 
@@ -46,7 +46,7 @@ A root contains everything derived from one underlying geometric construction.
 - Rotations, reflections and reparameterizations.
 - Different planner initialization seeds.
 - Different energy checkpoints evaluated on that geometry.
-- The \(K=8\) and \(K=16\) representations.
+- The $K=8$ and $K=16$ representations.
 
 These observations remain together during resampling. Counting them as independent instances would overstate statistical precision.
 
@@ -60,23 +60,23 @@ Every run records immutable identifiers for the root, geometry variant, training
 
 Use eight unconstrained interior waypoints with fixed endpoints.
 
-\[
+```math
 P=(p_0,p_1,\ldots,p_8,p_9),\qquad
 z=\operatorname{vec}(p_1,\ldots,p_8)\in\mathbb R^{16}.
-\]
+```
 
 The executed trajectory is piecewise linear,
 
-\[
+```math
 p(t)=(1-s)p_i+sp_{i+1},
 \quad i=\lfloor 9t\rfloor,\quad s=9t-i.
-\]
+```
 
-For \(K=16\), replace 9 with 17.
+For $K=16$, replace 9 with 17.
 
 Both coordinates of each waypoint are free. Monotonicity along the start–goal axis is prohibited because it would remove genuine retreat maneuvers.
 
-Generate canonical scenes in \([-1,1]^2\) metres, transform the complete physical scene afterward, and use robot radius \(r=0.025\) m.
+Generate canonical scenes in $[-1,1]^2$ metres, transform the complete physical scene afterward, and use robot radius $r=0.025$ m.
 
 ### Independent validity oracle
 
@@ -84,7 +84,7 @@ A verified solution must satisfy all of the following.
 
 - Correct fixed endpoints.
 - Every segment remains within the permitted workspace.
-- Every segment has continuous clearance of at least \(r+10^{-5}\) m from every obstacle.
+- Every segment has continuous clearance of at least $r+10^{-5}$ m from every obstacle.
 - The state contains only finite coordinates.
 
 Use FP64 segment–disc, segment–capsule and segment–polygon geometry. Sampled collision checking is insufficient.
@@ -120,7 +120,7 @@ Do not define difficulty using the proposed method's performance.
 | Development validation | Independent F2, F4, F5 roots |
 | Locked ID test | New F2, F4, F5 roots |
 | Locked OOD test | F1, F3, F6 |
-| Length transfer | All six families, \(K=16\) |
+| Length transfer | All six families, $K=16$ |
 | Embodiment transfer | Six-joint arm |
 
 This deliberately holds out U-traps, nested corridors and twins from the primary model and controller.
@@ -139,44 +139,44 @@ This should be one of the central contributions of the repository.
 
 In canonical coordinates, choose
 
-\[
+```math
 p_s=(-0.8,0),\qquad p_g=(0.8,0).
-\]
+```
 
-Let \(z_0\) be equally spaced interior waypoints on the straight segment.
+Let $z_0$ be equally spaced interior waypoints on the straight segment.
 
 Construct a common central wall
 
-\[
+```math
 W_0=[-a,a]\times[-h,h],
-\]
+```
 
 with
 
-\[
+```math
 a\sim U(0.012,0.030),\qquad
 h\sim U(0.32,0.42).
-\]
+```
 
 Define remote closures
 
-\[
+```math
 W_+=[-a,a]\times[h,1.05],
-\]
+```
 
-\[
+```math
 W_-=[-a,a]\times[-1.05,-h].
-\]
+```
 
 The two environments are
 
-\[
+```math
 A=C\cup W_0\cup W_+,
 \qquad
 B=C\cup W_0\cup W_-,
-\]
+```
 
-where \(C\) contains identical nuisance obstacles and workspace boundaries.
+where $C$ contains identical nuisance obstacles and workspace boundaries.
 
 - A requires passage below the central wall.
 - B requires passage above it.
@@ -193,27 +193,27 @@ Reject pairs only on preregistered geometric conditions, including independently
 
 Define
 
-\[
+```math
 \mathcal B_\rho(z_0)=
 \{z:\|z-z_0\|_2<\rho\},
 \qquad \rho=0.08\ \mathrm m.
-\]
+```
 
 For piecewise linear interpolation,
 
-\[
+```math
 \sup_t\|p_z(t)-p_{z_0}(t)\|_2
 \leq \max_i\|p_i-p_i^0\|_2
 \leq \|z-z_0\|_2.
-\]
+```
 
 Consequently, all trajectory points inside this parameter ball remain within 8 cm of the original path.
 
 Use a maximum obstacle sensing radius of 18 cm. Including the robot radius,
 
-\[
+```math
 0.08+0.18+0.025=0.285<0.32.
-\]
+```
 
 The differing obstacle components cannot enter the local receptive field anywhere in the certified ball.
 
@@ -223,66 +223,66 @@ The generator should compute the actual continuous distance from the initial pat
 
 Use a smooth closed-form control landscape to establish the information limitation independently of neural training.
 
-Let \(w\) be the unit vector that jointly moves the two central waypoints along the canonical transverse direction,
+Let $w$ be the unit vector that jointly moves the two central waypoints along the canonical transverse direction,
 
-\[
+```math
 w=\frac{e_{4,y}+e_{5,y}}{\sqrt2}.
-\]
+```
 
 Define
 
-\[
+```math
 \delta=z-z_0,\qquad
 u=\frac{w^\top\delta}{\sqrt2},
 \qquad
 P_\perp=I-ww^\top.
-\]
+```
 
 The common energy is
 
-\[
+```math
 E_{\rm common}(z)=
 \frac{\kappa}{2}u^2 e^{-u^2/b^2}
 +\frac{\eta}{2}\|P_\perp\delta\|^2.
-\]
+```
 
 Introduce the smooth compactly supported bump
 
-\[
+```math
 \psi(t)=
 \begin{cases}
 \exp\left(1-\dfrac1{1-t^2}\right),&|t|<1,\\
 0,&|t|\geq1.
 \end{cases}
-\]
+```
 
 Set
 
-\[
+```math
 E_s(z)=E_{\rm common}(z)
 +A\psi\left(\frac{su-c}{d}\right),
 \quad s\in\{-1,+1\},
-\]
+```
 
 with
 
-\[
+```math
 b=h+0.02,\qquad
 c=h+0.24,\qquad d=0.24,
 \qquad A=2\kappa b^2,\qquad\eta=\kappa.
-\]
+```
 
-The extra barrier appears only on the closed side and only after \(su>h\).
+The extra barrier appears only on the closed side and only after $su>h$.
 
 Therefore throughout the certified ball,
 
-\[
+```math
 \boxed{E_A(z)=E_B(z).}
-\]
+```
 
 All derivatives agree there, including the complete 16-dimensional Hessian.
 
-This construction is \(C^\infty\). A nonzero compactly supported function cannot be globally real analytic, so the manuscript should call it a smooth closed-form control.
+This construction is $C^\infty$. A nonzero compactly supported function cannot be globally real analytic, so the manuscript should call it a smooth closed-form control.
 
 For the other five families, use an additional physical control energy consisting of length, second-difference smoothing and compact-support obstacle repulsion. Keep physical feasibility independent of both control energies.
 
@@ -346,14 +346,14 @@ An implementation that passes the entire obstacle array through a Transformer an
 
 For the mathematical experiment, use local obstacle fields evaluated at trajectory samples,
 
-\[
+```math
 f_j(p)=\sum_{o\in\mathcal N_R(p)}
 \chi(d(p,o)/R)\,\phi_\theta(p,o),
-\]
+```
 
-where \(\chi\) and its first two derivatives vanish at the cutoff.
+where $\chi$ and its first two derivatives vanish at the cutoff.
 
-This removes hard top-\(k\) discontinuities when all nearby primitives are retained.
+This removes hard top $k$ discontinuities when all nearby primitives are retained.
 
 The kNN version remains a practical ablation.
 
@@ -361,35 +361,35 @@ The kNN version remains a practical ablation.
 
 For every twin pair, checkpoint and tested point, record
 
-\[
+```math
 \Delta_E=|E_A-E_B|,
-\]
+```
 
-\[
+```math
 \Delta_g=\|\nabla E_A-\nabla E_B\|_2,
-\]
+```
 
-\[
+```math
 \Delta_H=\|\nabla^2E_A-\nabla^2E_B\|_F.
-\]
+```
 
 Also report relative differences using the maximum corresponding norm and a numerical floor of one.
 
 Audit at:
 
-- The original \(z_0\).
+- The original $z_0$.
 - A common stationary point obtained through constrained relaxation inside the certified ball, when one exists.
 - 64 deterministic Sobol perturbations per pair.
-- Perturbations at \(0.25\rho,0.5\rho,0.9\rho\).
+- Perturbations at $0.25\rho,0.5\rho,0.9\rho$.
 - Additional points outside the neighborhood as positive controls.
 
 Compute exact full Hessians in FP64 for the audit.
 
 | Quantity | FP64 maximum permitted scaled discrepancy |
 |---|---:|
-| Energy | \(10^{-10}\) |
-| Gradient | \(10^{-9}\) |
-| Hessian | \(10^{-8}\) |
+| Energy | $10^{-10}$ |
+| Gradient | $10^{-9}$ |
+| Hessian | $10^{-8}$ |
 
 Require identical cropped-token and mask hashes throughout the ball.
 
@@ -397,9 +397,9 @@ If the certified architecture fails any test, invalidate its information-control
 
 Train a small held-out classifier to predict the open branch from:
 
-- \(E\) alone.
-- \((E,\nabla E)\).
-- \((E,\nabla E,H)\).
+- $E$ alone.
+- $(E,\nabla E)$.
+- $(E,\nabla E,H)$.
 - Finite nonlocal probe responses.
 
 Group splits by twin root. The local-only classifier should remain near chance. Classifier failure to recover the label provides supporting evidence, while the architectural exclusion argument establishes the guarantee.
@@ -416,20 +416,20 @@ Finally, verify that the trained local network actually responds to the remote c
 
 For each root draw
 
-\[
+```math
 \theta\sim U(0,2\pi),\qquad
 t\sim U([-2,2]^2).
-\]
+```
 
 Transform every geometric object by
 
-\[
+```math
 p'=R_\theta p+t.
-\]
+```
 
 This includes start, goal, obstacles, workspace boundary and witness.
 
-Use an additional independent reflection with probability \(1/2\), reported separately as an \(O(2)\) robustness control.
+Use an additional independent reflection with probability $1/2$, reported separately as an $O(2)$ robustness control.
 
 No axis-aligned clipping rectangle may remain in world coordinates after this transformation.
 
@@ -439,43 +439,43 @@ Physical rotation alone leaves many shortcuts in the 16-dimensional waypoint rep
 
 Generate
 
-\[
+```math
 G_{ij}\sim N(0,1),\qquad G=QR,
-\]
+```
 
-and correct QR column signs so that \(Q\) is Haar-distributed on \(O(16)\).
+and correct QR column signs so that $Q$ is Haar-distributed on $O(16)$.
 
-Expose optimizer coordinates \(y\) through
+Expose optimizer coordinates $y$ through
 
-\[
+```math
 z=z_{\rm ref}+Qy.
-\]
+```
 
 The oracle returns
 
-\[
+```math
 \widetilde E(y)=E(z_{\rm ref}+Qy),
-\]
+```
 
-\[
+```math
 \nabla_y\widetilde E=Q^\top\nabla_zE,
-\]
+```
 
-\[
+```math
 H_y=Q^\top H_zQ.
-\]
+```
 
-The optimizer cannot inspect \(Q\).
+The optimizer cannot inspect $Q$.
 
-For any fixed unit direction \(d\) and fixed physical target direction \(v\),
+For any fixed unit direction $d$ and fixed physical target direction $v$,
 
-\[
+```math
 \mathbb E_Q[(v^\top Qd)^2]=\frac1{16}.
-\]
+```
 
 Thus a fixed positive coordinate diagonal has the same expected alignment as a random direction.
 
-For \(K=16\), the corresponding expectation is \(1/32\).
+For $K=16$, the corresponding expectation is $1/32$.
 
 This removes systematic coordinate alignment. It cannot guarantee that random directions never succeed on easy scenes.
 
@@ -485,14 +485,14 @@ This removes systematic coordinate alignment. It cannot guarantee that random di
 |---|---|
 | Identity parameterization | Reproduce canonical-coordinate behavior |
 | Physical rotation only | Detect world-axis dependence |
-| Hidden \(Q\) only | Detect parameter-axis dependence |
+| Hidden $Q$ only | Detect parameter-axis dependence |
 | Both transformations | Primary benchmark |
 | Fixed positive diagonal | Explicit pilot shortcut |
 | Random signed diagonal | Sign dependence |
 | Uniform spherical direction | Isotropic null |
 | Fixed first coordinate | Extreme axis dependence |
 
-Evaluate four independently drawn \(Q\)'s per root on a dedicated representation-audit subset.
+Evaluate four independently drawn $Q$'s per root on a dedicated representation-audit subset.
 
 Use transformed physical projection or an equivariant feasibility map. Coordinate-wise clipping in hidden coordinates would change the actual optimization problem.
 
@@ -508,24 +508,24 @@ When auditing equivariance, rotate initial momentum, optimizer state, probe dire
 
 For
 
-\[
+```math
 E_b(u)=\frac{\kappa}{2}u^2e^{-u^2/b^2},
-\]
+```
 
 verify
 
-\[
+```math
 E_b(0)=0,\qquad E_b'(0)=0,\qquad E_b''(0)=\kappa,
-\]
+```
 
 while
 
-\[
+```math
 u_{\rm barrier}=b,\qquad
 \Delta E=\frac{\kappa b^2}{2e}.
-\]
+```
 
-Verify the transition from identical local curvature to distinct barrier locations for at least 64 logarithmically spaced values of \(b\).
+Verify the transition from identical local curvature to distinct barrier locations for at least 64 logarithmically spaced values of $b$.
 
 Then verify the stronger compact-support twin construction in 16D.
 
@@ -533,46 +533,46 @@ Then verify the stronger compact-support twin construction in 16D.
 
 For
 
-\[
+```math
 V(u)=\alpha\kappa\sigma^2
 e^{-u^2/(2\sigma^2)},
-\]
+```
 
 the modified derivative is
 
-\[
+```math
 (E_b+V)'(u)=
 \kappa u\left[
 (1-u^2/b^2)e^{-u^2/b^2}
 -\alpha e^{-u^2/(2\sigma^2)}
 \right].
-\]
+```
 
 Define
 
-\[
+```math
 D=\frac{b^2}{2\sigma^2}-1.
-\]
+```
 
-Strict outward descent over \(0<u\leq b\) requires
+Strict outward descent over $0<u\leq b$ requires
 
-\[
+```math
 \alpha>
 \begin{cases}
 1,&D\leq1,\\[2mm]
 e^{D-1}/D,&D>1.
 \end{cases}
-\]
+```
 
-I independently obtained, for \(\alpha=1.5\),
+I independently obtained, for $\alpha=1.5$,
 
-\[
+```math
 D_\star=2.1888341658137116,
-\]
+```
 
-\[
+```math
 \boxed{\sigma/b>0.395976155609478.}
-\]
+```
 
 This is an ideal gradient-flow condition. Finite-step escape, numerical noise and transverse forces require separate experiments.
 
@@ -580,40 +580,40 @@ This is an ideal gradient-flow condition. Finite-step escape, numerical noise an
 
 | Variable | Paper sweep |
 |---|---|
-| \(\sigma/b\) | 401 values in \([0.08,1.25]\) |
-| \(\alpha\) | 301 values in \([0.5,4]\) |
-| \(\kappa\) | \(0.1,1,10\) |
-| Initial displacement | \(10^{-6}b,10^{-3}b,10^{-2}b\) |
+| $\sigma/b$ | 401 values in $[0.08,1.25]$ |
+| $\alpha$ | 301 values in $[0.5,4]$ |
+| $\kappa$ | $0.1,1,10$ |
+| Initial displacement | $10^{-6}b,10^{-3}b,10^{-2}b$ |
 | Dimensionless GD step | 0.01, 0.05, 0.2 |
 | Reference | FP64 root finding and adaptive ODE integration |
 
 Archive analytic classification, stationary points, numerical crossing times and finite-step disagreement.
 
-For \(\sigma/b=0.30,\alpha=1.5\), I independently found the two extra stationary points
+For $\sigma/b=0.30,\alpha=1.5$, I independently found the two extra stationary points
 
-\[
+```math
 u_{\rm min}/b=0.3407244097,
 \qquad
 u_{\rm max}/b=0.9914459262.
-\]
+```
 
 The first is the spurious interior minimum responsible for trapping the modified dynamics.
 
 ### Separate physical quantities
 
-For a Gaussian with height \(a\),
+For a Gaussian with height $a$,
 
-\[
+```math
 |V''(0)|=\frac{a}{\sigma^2},
 \qquad
 \max|V'|=\frac{a}{\sigma\sqrt e}.
-\]
+```
 
 Run three independent sweeps.
 
-- Fixed central curvature, \(a\propto\sigma^2\).
-- Fixed height, \(a=\text{constant}\).
-- Fixed peak force, \(a\propto\sigma\).
+- Fixed central curvature, $a\propto\sigma^2$.
+- Fixed height, $a=\text{constant}$.
+- Fixed peak force, $a\propto\sigma$.
 
 Match the initial symmetry-breaking impulse across them.
 
@@ -621,41 +621,41 @@ Match the initial symmetry-breaking impulse across them.
 
 Use the triple-well potential
 
-\[
+```math
 U(x)=x^2(x^2-1)^2.
-\]
+```
 
-Its minima are \(-1,0,1\), with separatrices at
+Its minima are $-1,0,1$, with separatrices at
 
-\[
+```math
 x=\pm1/\sqrt3.
-\]
+```
 
-Start immediately after a crossing at \(x=0\). Apply a common leftward disturbance of magnitude \(0.5\) for eight time units.
+Start immediately after a crossing at $x=0$. Apply a common leftward disturbance of magnitude $0.5$ for eight time units.
 
 Erase branch:
 
-\[
+```math
 \dot x=-U'(x)-0.5.
-\]
+```
 
 Keep branch:
 
-\[
+```math
 \dot x=-U'(x)-0.5-V'(x),
-\]
+```
 
-\[
+```math
 V(x)=e^{-(x+1)^2/(2\cdot0.5^2)}.
-\]
+```
 
-The maximum opposing base force between the central well and left separatrix is approximately \(0.398888\). The erased branch crosses back within the disturbance interval.
+The maximum opposing base force between the central well and left separatrix is approximately $0.398888$. The erased branch crosses back within the disturbance interval.
 
 At the origin, the retained hill provides
 
-\[
+```math
 -V'(0)=4e^{-2}\approx0.541341>0.5.
-\]
+```
 
 The retained branch cannot cross from the nonnegative half-line into the negative half-line under this disturbance.
 
@@ -682,7 +682,7 @@ Preserve these counts separately.
 ### Reproduction specification
 
 - Uniform random 3-SAT.
-- \(m=\operatorname{round}(4.26n)\).
+- $m=\operatorname{round}(4.26n)$.
 - Distinct variables within clauses.
 - No duplicate clauses.
 - Independent satisfiability filtering.
@@ -725,30 +725,30 @@ The SAT chapter establishes motivation. It must not be pooled into continuous-pl
 
 ### 2.1 Training objective
 
-Generate diverse independently feasible trajectories \(z^\star\).
+Generate diverse independently feasible trajectories $z^\star$.
 
 Normalize coordinates using training-only constants.
 
 Sample
 
-\[
+```math
 \epsilon\sim N(0,I),\qquad
 \gamma\sim U(0,1),
-\]
+```
 
-\[
+```math
 z_\gamma=\gamma z^\star+(1-\gamma)\epsilon.
-\]
+```
 
 Use
 
-\[
+```math
 E_\theta(x,z)=\frac12\|f_\theta(x,z)\|^2.
-\]
+```
 
 Train with
 
-\[
+```math
 \mathcal L_{\rm EqM}
 =
 \mathbb E\left[
@@ -758,9 +758,9 @@ Train with
 -\lambda(1-\gamma)(\epsilon-z^\star)
 \right\|^2
 \right].
-\]
+```
 
-Do not supply \(\gamma\) to the network.
+Do not supply $\gamma$ to the network.
 
 For the contrastive arm, generate four negative candidates:
 
@@ -771,19 +771,19 @@ For the contrastive arm, generate four negative candidates:
 
 Verify their invalidity before corruption.
 
-Use the same \(\gamma,\epsilon\) for the corresponding positive and negatives.
+Use the same $\gamma,\epsilon$ for the corresponding positive and negatives.
 
-\[
+```math
 \mathcal L_{\rm CL}
 =
 -\log
 \frac{\exp(-E^+)}
 {\exp(-E^+)+\sum_j\exp(-E_j^-)}.
-\]
+```
 
-\[
+```math
 \mathcal L=\mathcal L_{\rm EqM}+\beta\mathcal L_{\rm CL}.
-\]
+```
 
 The gradient-supervision sign, shared corruption and time-independent energy follow [EMS, Section 3 and Appendix A](https://arxiv.org/html/2612.07853v1). Backpropagation requires mixed derivatives with respect to the candidate and network parameters.
 
@@ -808,11 +808,11 @@ Suggested paper training:
 - 6,000 validation scenes.
 - 100,000 updates.
 - Effective batch size 256.
-- AdamW, learning rate \(2\times10^{-4}\).
+- AdamW, learning rate $2\times10^{-4}$.
 - Weight decay 0.01.
 - Gradient clipping 1.
 - EMA 0.999.
-- \(\lambda=1,\ \beta=0.1\), with development-only comparison against \(0,0.01,0.5\).
+- $\lambda=1,\ \beta=0.1$, with development-only comparison against $0,0.01,0.5$.
 - Checkpoint selection by frozen validation criterion.
 
 No coefficient or checkpoint selection using the OOD test.
@@ -832,18 +832,18 @@ For every candidate stalled state, run an evaluator-only quench using the origin
 
 For a strict invalid minimum, require
 
-\[
+```math
 \frac{\|\nabla E\|_2}{\sqrt{2K}}\leq10^{-5},
-\]
+```
 
-\[
+```math
 \lambda_{\min}(H)>
 10^{-6}\max(1,\|H\|_2),
-\]
+```
 
 plus convergence of at least 30 of 32 perturbations to the same basin.
 
-Use perturbation radii \(10^{-4},10^{-3},10^{-2}\) in normalized coordinates.
+Use perturbation radii $10^{-4},10^{-3},10^{-2}$ in normalized coordinates.
 
 For constrained boundary solutions, use projected stationarity and the feasible tangent-space Hessian.
 
@@ -899,13 +899,13 @@ Use a shared candidate event detector evaluated every eight accepted optimizatio
 
 Trigger if both hold:
 
-\[
+```math
 \frac{E_{t-8}-E_t}{\max(1,|E_{t-8}|)}<10^{-4},
-\]
+```
 
-\[
+```math
 \frac{\|\nabla E_t\|_2}{\sqrt{2K}}<10^{-3}.
-\]
+```
 
 Use the original energy for detection.
 
@@ -926,17 +926,17 @@ Obtain extreme modes using a four-step Lanczos approximation with a common initi
 
 Probe both signs at four radii,
 
-\[
+```math
 r\in\{0.04,0.10,0.22,0.44\}.
-\]
+```
 
 The full bank costs 32 energy queries plus four HVPs.
 
 For every ray record:
 
-\[
+```math
 E(z+rv)-E(z),
-\]
+```
 
 finite-difference slopes, estimated ridge location, observed drop after the ridge and distance-normalized barrier height.
 
@@ -948,21 +948,21 @@ Include a strong memoryless line-search variant that chooses the best available 
 
 Use
 
-\[
+```math
 V_t(z)=\sum_{j=1}^{M}
 a_j e^{-(t-t_j)/\tau_j}
 \exp\left[-\frac12(z-\mu_j)^\top A_j(z-\mu_j)\right].
-\]
+```
 
 Parameterize
 
-\[
+```math
 A_j=\sigma_{\perp,j}^{-2}(I-U_jU_j^\top)
 +U_j\operatorname{diag}(\sigma_{j,1}^{-2},\ldots)
 U_j^\top.
-\]
+```
 
-Use rank one or two and orthonormal columns of \(U_j\).
+Use rank one or two and orthonormal columns of $U_j$.
 
 The controller predicts:
 
@@ -1000,7 +1000,7 @@ Use an explicit oracle interface.
 | One Hessian-vector product | 1 |
 | One additional candidate in a batch | 1 |
 | One explicit validity-oracle request | 1 |
-| Exact full Hessian | \(2K\) HVP units, plus any setup query |
+| Exact full Hessian | $2K$ HVP units, plus any setup query |
 | Rejected proposal evaluation | 1 |
 | Restart candidate evaluation | 1 |
 
@@ -1008,9 +1008,9 @@ A joint gradient request cannot be reused as a free HVP. All forward evaluations
 
 For the main benchmark, use
 
-\[
+```math
 B_{\rm oracle}=256.
-\]
+```
 
 Report intermediate performance at 32, 64, 128 and 256 calls.
 
@@ -1047,7 +1047,7 @@ Avoid a combinatorial full factorial. Run targeted comparisons that isolate one 
 | Block | Required variants | Question |
 |---|---|---|
 | Information | Local-only, global, no probes, one radius, four radii | Does nonlocal information help? |
-| Direction | Random, diagonal, \(\lambda_{\min}\), \(\lambda_{\max}\), mixed modes, learned | Which directions matter? |
+| Direction | Random, diagonal, $\lambda_{\min}$, $\lambda_{\max}$, mixed modes, learned | Which directions matter? |
 | Sign | Fixed, random, both queried | Is sign selection doing the work? |
 | Intervention | Jump, isotropic hill, rank-1 hill, rank-2 hill | Does deforming energy add value? |
 | Gaussian scaling | Fixed height, fixed curvature, fixed force | What property drives escape? |
@@ -1058,7 +1058,7 @@ Avoid a combinatorial full factorial. Run targeted comparisons that isolate one 
 | Controller | Fixed rule, analytic threshold, supervised MLP, CMA-ES | Is learning better than tuning? |
 | Coordinates | Identity, SE(2), Haar, both | Is there a shortcut? |
 | Energy | Analytic, E1, E2, E3, E4 | Does the conclusion depend on the backbone? |
-| Transfer | \(K=8\), \(K=16\), arm | Does the mechanism generalize? |
+| Transfer | $K=8$, $K=16$, arm | Does the mechanism generalize? |
 
 Use the full locked sample for M1–M9, the local-only jump ablation and the cloning experiment.
 
@@ -1076,11 +1076,11 @@ This should be the strongest causal experiment in the paper.
 
 Let
 
-\[
+```math
 \mathcal Q_x(z)
-\]
+```
 
-be deterministic relaxation under the original frozen energy \(E_\theta(x,\cdot)\).
+be deterministic relaxation under the original frozen energy $E_\theta(x,\cdot)$.
 
 Assign a state to a basin using:
 
@@ -1088,17 +1088,17 @@ Assign a state to a basin using:
 2. A path signature relative to fixed obstacle landmarks.
 3. The stationary energy value.
 
-For the initial minimum \(m_0\), classify a return when
+For the initial minimum $m_0$, classify a return when
 
-\[
+```math
 \frac{\|\mathcal Q_x(z)-m_0\|_2}{\sqrt{2K}}
 < 10^{-3},
-\]
+```
 
-\[
+```math
 \frac{|E(\mathcal Q_x(z))-E(m_0)|}
 {\max(1,|E(m_0)|)}<10^{-6},
-\]
+```
 
 and the route signatures coincide.
 
@@ -1176,32 +1176,32 @@ Use counter-based randomness indexed by scene, fork, accepted step and operation
 
 Return before solution within 128 charged calls after crossing:
 
-\[
+```math
 R_i^{(m)}=
 \mathbf1\{\tau_{\rm return}<\tau_{\rm solve},
 \ \tau_{\rm return}\le128\}.
-\]
+```
 
 Verified solution by the original full deadline:
 
-\[
+```math
 S_i^{(m)}=
 \mathbf1\{\tau_{\rm solve}\le B_{\rm original}\}.
-\]
+```
 
 Report paired effects:
 
-\[
+```math
 \Delta_{\rm return}
 =
 P(R^{\rm comparator}=1)-P(R^{\rm keep}=1),
-\]
+```
 
-\[
+```math
 \Delta_{\rm solve}
 =
 P(S^{\rm keep}=1)-P(S^{\rm comparator}=1).
-\]
+```
 
 Positive differences favor retained memory.
 
@@ -1213,13 +1213,13 @@ For the complete screening population, evaluate the four policies with an identi
 
 Noncrossers remain in the denominator and retain their observed common-policy outcomes.
 
-For a common prefix with crossing probability \(p_C\),
+For a common prefix with crossing probability $p_C$,
 
-\[
+```math
 \Delta_{\rm unconditional}
 =
 p_C\Delta_{\rm conditional},
-\]
+```
 
 provided the policies are identical outside the eligible fork.
 
@@ -1231,39 +1231,39 @@ Never compare the survivors of independently run policies as though they had bee
 
 For paired binary outcomes let
 
-\[
+```math
 p_{10}=P(\text{Keep succeeds, comparator fails}),
-\]
+```
 
-\[
+```math
 p_{01}=P(\text{Keep fails, comparator succeeds}),
-\]
+```
 
-\[
+```math
 q=p_{10}+p_{01},\qquad
 \delta=p_{10}-p_{01}.
-\]
+```
 
-The required sample depends strongly on discordance \(q\).
+The required sample depends strongly on discordance $q$.
 
 I calculated power by summing the exact conditional two-sided McNemar rejection probability over
 
-\[
+```math
 M\sim\operatorname{Binomial}(N,q)
-\]
+```
 
 with
 
-\[
+```math
 X\mid M\sim
 \operatorname{Binomial}\left(M,\frac12+\frac{\delta}{2q}\right).
-\]
+```
 
 For conservative planning, use the first Holm threshold for 32 planned tests,
 
-\[
+```math
 \alpha_{\rm planning}=0.05/32.
-\]
+```
 
 ### Required independent eligible forks
 
@@ -1279,7 +1279,7 @@ For conservative planning, use the first Holm threshold for 32 planned tests,
 
 **Recommended primary cloning target: 1,536 independent eligible roots.**
 
-At \(q=0.30\):
+At $q=0.30$:
 
 - 8 pp true effect gives approximately 99.5% power.
 - 7 pp gives approximately 96.7%.
@@ -1333,7 +1333,7 @@ Outputs:
 - Jump magnitude.
 - Mixing coefficient between direct motion and persistent deformation.
 
-A \(10\rightarrow6\rightarrow6\) tanh network has 108 parameters including biases.
+A $10\rightarrow6\rightarrow6$ tanh network has 108 parameters including biases.
 
 For a more economical primary evolutionary run, evolve a six-output linear controller with 66 parameters and retain the MLP as an extension.
 
@@ -1364,13 +1364,13 @@ Keep the primary held-out families inaccessible.
 
 Define
 
-\[
+```math
 J=
 0.65\,\overline S+
 0.20\,S_{\rm worst\ stratum}
 -0.10\,\overline{\min(T/B,1)}
 -0.05\,\overline R.
-\]
+```
 
 Use fixed stratification and means, with return measured by a predeclared inexpensive training proxy or offline evaluator. Charge all deployed information normally.
 
@@ -1393,35 +1393,35 @@ Freeze M9 before opening the primary test set. Operationally, Phase 5 controller
 
 Define
 
-\[
+```math
 q\in[-\pi,\pi)^6,
-\]
+```
 
 with link lengths
 
-\[
+```math
 \ell=(0.30,0.25,0.20,0.16,0.12,0.10)\text{ m}.
-\]
+```
 
 Forward kinematics:
 
-\[
+```math
 p_j(q)=
 \sum_{k=1}^{j}\ell_k
 \begin{bmatrix}
 \cos(\sum_{i=1}^{k}q_i)\\
 \sin(\sum_{i=1}^{k}q_i)
 \end{bmatrix}.
-\]
+```
 
 Represent links as capsules with radius 0.015 m. Check nonadjacent self-collisions and workspace obstacles.
 
 Use eight interior joint configurations:
 
-\[
+```math
 Z\in\mathbb R^{8\times6},
 \qquad d=48.
-\]
+```
 
 Fix the start and goal configurations, rather than evaluating goal end-effector reachability alone.
 
@@ -1431,11 +1431,11 @@ Interpolate using consistently unwrapped joint angles.
 
 For each segment, bound the motion of every link by
 
-\[
+```math
 L_j=
 \sum_{k=1}^{j}
 \ell_k\sum_{i=1}^{k}|\Delta q_i|.
-\]
+```
 
 Use recursive interval subdivision with clearance lower bounds derived from this displacement bound. For self-collision, combine bounds from both relevant links.
 
@@ -1471,10 +1471,10 @@ Paper target: 1,536 independent arm test roots, balanced across three environmen
 | Wall-clock RMST | Mean restricted time to first verified solution |
 | Return incidence | Return to the original basin before solution |
 | First-crossing rate | Fraction reaching an independently confirmed different basin |
-| Path length | \(\sum_i\|p_{i+1}-p_i\|_2\) |
-| Smoothness | \((K+1)^3\sum_i\|p_{i+1}-2p_i+p_{i-1}\|^2\) |
+| Path length | $\sum_i\lVert p_{i+1}-p_i \rVert_2$ |
+| Smoothness | $(K+1)^3\sum_i\lVert p_{i+1}-2p_i+p_{i-1} \rVert^2$ |
 | Clearance | Minimum continuous obstacle distance minus robot radius |
-| Curvature change | \(\lambda_{\min}(H_{\rm after})-\lambda_{\min}(H_{\rm before})\) |
+| Curvature change | $\lambda_{\min}(H_{\rm after})-\lambda_{\min}(H_{\rm before})$ |
 | Intervention efficiency | Verified escapes or solves per intervention and per charged cost |
 
 The smoothness normalization allows comparisons across different waypoint counts under uniform path parameterization.
@@ -1483,9 +1483,9 @@ Measure Hessians at the identical state immediately before and immediately after
 
 For a centered Gaussian,
 
-\[
+```math
 H_{\rm after}=H_{\rm before}-aA.
-\]
+```
 
 Also report the selected-direction Rayleigh quotient and the number of negative eigenvalues.
 
@@ -1493,19 +1493,19 @@ A negative eigenvalue is a mechanism measurement. It does not certify geometric 
 
 ## 10.2 RMST and survival
 
-For deadline \(\tau\),
+For deadline $\tau$,
 
-\[
+```math
 \operatorname{RMST}(\tau)=
 \int_0^\tau \widehat S(t)\,dt.
-\]
+```
 
 With a common administrative deadline and complete observation,
 
-\[
+```math
 \widehat{\operatorname{RMST}}=
 \frac1N\sum_{i=1}^N\min(T_i,\tau).
-\]
+```
 
 Failures receive the full horizon.
 
@@ -1539,9 +1539,9 @@ This yields 193,536 primary method-instance executions before supplementary sear
 
 For the confirmatory single-pair power contract, preassign one primary training seed, one search seed and one twin member per root. Use the complete repeated data for the multiseed estimates and sensitivity analysis.
 
-At \(q=0.30\), the 3,072-root design has approximately 97.0% individual power for a five-point advantage under the conservative 32-test planning threshold.
+At $q=0.30$, the 3,072-root design has approximately 97.0% individual power for a five-point advantage under the conservative 32-test planning threshold.
 
-At \(q=0.40\), it has approximately 88.5%.
+At $q=0.40$, it has approximately 88.5%.
 
 The 1,536-root OOD subset has less precision. Report OOD confidence intervals explicitly.
 
@@ -1612,7 +1612,7 @@ If a gate fails, state which claim is invalidated and preserve the results as di
 
 Declare the primary persistence contribution supported only if all of the following hold.
 
-1. M8 improves verified solve rate over M5 by at least **3 percentage points** under both budgets, with Holm-adjusted \(p<0.05\).
+1. M8 improves verified solve rate over M5 by at least **3 percentage points** under both budgets, with Holm-adjusted $p<0.05$.
 2. M8 improves over M1–M4, M6 and M7 under both budgets, with adjusted significance and positive practical effects.
 3. Keep improves conditional solve rate over Erase and Sham by at least **5 percentage points**.
 4. Keep reduces return incidence versus Erase and Sham by at least **5 percentage points**.
@@ -1637,9 +1637,9 @@ Declare a nonlocal probing contribution when:
 
 For a positive claim that jumping is practically as good as memory, require the upper adjusted confidence bound for
 
-\[
+```math
 S_{\rm M8}-S_{\rm M5}
-\]
+```
 
 to fall below a preregistered three-point noninferiority margin.
 
@@ -2073,9 +2073,9 @@ The proposed `paper/generate_figures.py` should perform no training, optimizatio
 
 Four panels:
 
-- **A.** Three \(E_b\) profiles sharing the same Hessian and different barrier locations.
-- **B.** Modified profiles at \(\sigma/b=0.25,0.30,0.395976,0.60\), marking the spurious minimum.
-- **C.** Two-dimensional \((\sigma/b,\alpha)\) phase diagram with the exact analytic boundary overlaid on numerical classifications.
+- **A.** Three $E_b$ profiles sharing the same Hessian and different barrier locations.
+- **B.** Modified profiles at $\sigma/b=0.25,0.30,0.395976,0.60$, marking the spurious minimum.
+- **C.** Two-dimensional $(\sigma/b,\alpha)$ phase diagram with the exact analytic boundary overlaid on numerical classifications.
 - **D.** Triple-well Keep and Erase trajectories under identical disturbances.
 
 Mark the analytical threshold and finite-step discrepancy region.
@@ -2112,7 +2112,7 @@ Columns:
 - Isotropic metadynamics.
 - Persistent Neural Metadynamics.
 
-Draw physical \(x,y\) coordinates, actual robot radius, continuous path segments, start, goal and active collision regions.
+Draw physical $x,y$ coordinates, actual robot radius, continuous path segments, start, goal and active collision regions.
 
 Show a sequence of accepted trajectories with decreasing opacity. Mark intervention and crossing locations.
 
@@ -2167,7 +2167,7 @@ Inputs: `clone_screening.json`, `clone_trials.json`, `clone_effects.json`.
 - **B.** Constant versus adaptive controller performance by difficulty.
 - **C.** Empirical intervention width and lifetime against observed barrier geometry.
 - **D.** Actual six-joint robot-arm configurations along verified trajectories.
-- **E.** Paired effect estimates for \(K=8\), \(K=16\), frozen arm transfer and adapted arm transfer.
+- **E.** Paired effect estimates for $K=8$, $K=16$, frozen arm transfer and adapted arm transfer.
 
 Separate evolutionary training fitness from locked test performance.
 
@@ -2284,5 +2284,4 @@ The highest-value contribution is the combination of three experiments:
 I would prioritize the certified twins, the strong probe-and-jump comparator, and the cloning test before investing heavily in evolutionary optimization or arm transfer.
 
 Those three experiments determine whether the central idea deserves the name *Neural Metadynamics*. They also leave a scientifically defensible result if the strongest contribution turns out to be learned barrier probing.
-
 

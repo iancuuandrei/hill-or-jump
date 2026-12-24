@@ -243,3 +243,83 @@ def test_yaml_presets_load_strictly() -> None:
         assert cfg.preset == name.removesuffix(".yaml")
         assert len(cfg.train_families) >= 3
         assert len(cfg.ood_families) >= 3
+
+
+def test_round3_sign_gate_zero_transverse_force_and_fisher_isolation() -> None:
+    """Verify Theorem 2.5 sign gate eliminates transverse/backward force and Fisher updates isolate records."""
+    from neural_metadynamics.inference.memory import AnisotropicMemoryBank
+
+    bank = AnisotropicMemoryBank(capacity=4, geometry="low_rank_ridge", retention_mode="sign_gate")
+    mu0 = torch.zeros(6)
+    t_hat = torch.tensor([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    bank.deposit(mu0, (t_hat / 0.5).unsqueeze(-1), 2.0, 48.0, 0, route_tangent=t_hat)
+    # Forward displacement along +t_hat -> repulsive force points +t_hat (retained, zero transverse)
+    z_fwd = torch.tensor([[0.2, 0.4, -0.3, 0.0, 0.0, 0.0]])
+    bank.adapt_retentions(z_fwd, torch.zeros_like(z_fwd), 0.0, 1)
+    assert bank.records[0].retention == 1.0
+    _, g_fwd = bank.energy_and_grad(z_fwd, 1)
+    assert float((-g_fwd[0, 0]).item()) > 0.0
+    assert float(g_fwd[0, 1:].abs().max().item()) == 0.0
+
+    # Backward displacement along -t_hat -> repulsive force opposes +t_hat -> sign gate shuts off (lambda = 0)
+    z_back = torch.tensor([[-0.2, 0.4, -0.3, 0.0, 0.0, 0.0]])
+    bank.adapt_retentions(z_back, torch.zeros_like(z_back), 0.0, 2)
+    assert bank.records[0].retention == 0.0
+    _, g_back = bank.energy_and_grad(z_back, 2)
+    assert float(g_back.abs().max().item()) == 0.0
+
+    # Fisher record isolation: initializing record 1 with ema_decay=0.0 must NOT wipe record 0's fisher_ema
+    f_bank = AnisotropicMemoryBank(capacity=4, geometry="low_rank_ridge", retention_mode="fisher_adaptive")
+    f_bank.deposit(mu0, (t_hat / 0.5).unsqueeze(-1), 2.0, 48.0, 0, route_tangent=t_hat)
+    f_bank.records[0].fisher_ema = 1.2345
+    mu1 = torch.tensor([0.5, 0.5, 0.0, 0.0, 0.0, 0.0])
+    f_bank.deposit(mu1, (t_hat / 0.5).unsqueeze(-1), 1.5, 48.0, 5, route_tangent=t_hat)
+    samples = torch.randn(10, 6) * 0.4
+    energies = torch.linspace(0.1, 1.5, 10)
+    f_bank.update_fisher_from_samples(samples, energies, 5, ema_decay=0.0, record_indices=[1], current_z=mu1.unsqueeze(0))
+    assert f_bank.records[0].fisher_ema == pytest.approx(1.2345, abs=1e-9)
+
+
+def test_round3_exact_sign_pvalue_no_overflow_at_paper_scale() -> None:
+    """Verify exact paired sign test handles paper-scale N=1500 without float OverflowError."""
+    from neural_metadynamics.eval.statistics import exact_paired_sign_pvalue
+
+    deltas = np.concatenate([np.ones(760), -np.ones(740)])
+    p_val, n_pos, n_neg = exact_paired_sign_pvalue(deltas)
+    assert n_pos == 760 and n_neg == 740
+    assert 0.0 < p_val <= 1.0 and math.isfinite(p_val)
+
+
+def test_round3_barrier_net_all_heads_receive_gradients() -> None:
+    """Verify basis_head, all rank widths, and lifetime heads receive real gradients during training."""
+    from neural_metadynamics.training.barrier import (
+        CounterfactualSample,
+        train_barrier_geometry_net,
+    )
+
+    torch.manual_seed(99)
+    samples = [
+        CounterfactualSample(
+            radial_features=torch.randn(6, 4, 4),
+            candidate_scalars=torch.randn(6, 6),
+            candidate_mask=torch.ones(6, dtype=torch.bool),
+            global_context=torch.tensor([0.6, 0.1, 0.2, 0.8]),
+            best_dir_idx=i % 6,
+            best_rad_idx=i % 4,
+            write_benefit=float(i % 2),
+            target_solved=1.0,
+            target_return_risk=0.0,
+            target_width=0.2,
+            target_amp=1.2,
+            target_jump_frac=0.85,
+        )
+        for i in range(6)
+    ]
+    from neural_metadynamics.model.barrier_net import BarrierGeometryNet
+
+    torch.manual_seed(2026)
+    init_net = BarrierGeometryNet(num_radii=4, hidden=32, rank=2)
+    init_basis_w = init_net.basis_head.weight.detach().clone()
+    res = train_barrier_geometry_net(samples, num_radii=4, hidden=32, rank=2, epochs=15, seed=2026)
+    delta_basis = float((res.model.basis_head.weight.detach() - init_basis_w).abs().max().item())
+    assert delta_basis > 1e-4, "basis_head must receive nonzero task gradients!"

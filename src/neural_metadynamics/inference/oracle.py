@@ -9,6 +9,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from neural_metadynamics.inference.budget import OracleBudgetCounter
+from neural_metadynamics.model.analytic_energy import AnalyticControlEnergy
 from neural_metadynamics.model.energy_transformer import EnergyTransformer, SceneContext
 
 
@@ -39,12 +40,15 @@ class InstrumentedEnergyOracle:
         obstacles: Tensor,
         obstacle_mask: Tensor,
         budget: OracleBudgetCounter,
+        *,
+        canonical_robot_radius: float | None = None,
     ) -> None:
         self.model = model
         self.dtype = _infer_model_dtype(model, obstacles.dtype)
         self.obstacles = obstacles.detach().to(dtype=self.dtype)
         self.obstacle_mask = obstacle_mask.detach()
         self.budget = budget
+        self.canonical_robot_radius = canonical_robot_radius
         self._scene_ctx: SceneContext | None = None
         if isinstance(model, EnergyTransformer) and self.obstacles.shape[0] == 1:
             with torch.no_grad():
@@ -64,6 +68,11 @@ class InstrumentedEnergyOracle:
             return self.model.energy_from_context(ctx, z.unsqueeze(0))[0]
         obs = self._expand_obs(bsz, z.device)
         mask = self._expand_mask(bsz, z.device)
+        if isinstance(self.model, AnalyticControlEnergy) and self.canonical_robot_radius is not None:
+            return cast(
+                Tensor,
+                self.model(obs, mask, z, canonical_robot_radius=self.canonical_robot_radius),
+            )
         return cast(Tensor, self.model(obs, mask, z))
 
     def energy(self, z: Tensor, *, strict: bool = True) -> Tensor:

@@ -15,6 +15,7 @@ from neural_metadynamics.inference.memory import (
     ExplicitTabuBank,
     MemoryGeometry,
     MemoryRecord,
+    RetentionMode,
 )
 from neural_metadynamics.inference.oracle import InstrumentedEnergyOracle
 from neural_metadynamics.inference.probing import ProbeResult, project_residual, run_nonlocal_probes
@@ -38,6 +39,7 @@ __all__ = [
     "OracleBudgetCounter",
     "OracleLedger",
     "ProbeResult",
+    "RetentionMode",
     "SolverArm",
     "SolverConfig",
     "SolverRunResult",

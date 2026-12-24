@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, cast
 
 import numpy as np
 import torch
 import torch.nn as nn
+from scipy.optimize import minimize
 from torch import Tensor
 
 from neural_metadynamics.envs.scene import Scene2D
@@ -36,11 +37,30 @@ from neural_metadynamics.inference.solvers import (
     step_solver_once,
     verify_canonical_z,
 )
+from neural_metadynamics.model.analytic_energy import AnalyticControlEnergy
 from neural_metadynamics.model.barrier_net import BarrierGeometryNet
 from neural_metadynamics.model.energy_transformer import EnergyTransformer
 
-CloneBranch = Literal["keep", "erase", "sham", "sham_local", "tabu"]
-ALL_CLONE_BRANCHES: tuple[CloneBranch, ...] = ("keep", "erase", "sham", "sham_local", "tabu")
+CloneBranch = Literal[
+    "erase",
+    "keep",
+    "constant",
+    "sham",
+    "sham_local",
+    "tabu",
+    "adaptive",
+    "fisher_adaptive",
+]
+ALL_CLONE_BRANCHES: tuple[CloneBranch, ...] = (
+    "erase",
+    "keep",
+    "constant",
+    "sham",
+    "sham_local",
+    "tabu",
+    "adaptive",
+    "fisher_adaptive",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +86,7 @@ class CloneBranchOutcome:
     steps_after_clone: int
     work_after_clone: float
     final_state_sha256: str
+    gate_closed_fraction: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,87 +117,152 @@ def quench_to_basin(
     z: Tensor,
     scene: Scene2D | None = None,
     *,
-    max_evals: int = 128,
+    max_evals: int = 512,
     grad_rms_tol: float = 1e-4,
     bound: float = 1.25,
 ) -> BasinQuenchResult:
-    """Offline deterministic L-BFGS strong-Wolfe quench under the frozen original energy.
+    """Offline deterministic FP64 L-BFGS-B quench with exact hard workspace-local bounds.
 
-    Operates strictly offline (never modifies solver state or memory). Converges to true
-    stationary points on smooth energies so incomplete relaxation is never mistaken for a
-    separate basin!
+    Upgraded per Opus 5.6 xhigh & GPT-6.3-Astra xhigh Round-4 audit:
+    - Passes exact `canonical_robot_radius` to `AnalyticControlEnergy` so the quench minimizes the
+      IDENTICAL energy surface seen by the solver!
+    - Uses hard-bounded `scipy.optimize.minimize(..., method='L-BFGS-B')` in workspace-local
+      coordinates (when `scene` is provided) or canonical `[-bound, bound]` box otherwise,
+      eliminating soft-barrier overshoot and converging cleanly on stiff contact potentials.
     """
     device = z.device
-    dtype = next((p.dtype for p in model.parameters() if p.is_floating_point()), z.dtype)
-    if dtype not in (torch.float32, torch.float64):
-        dtype = torch.float32
-    obs_d = obs.detach().to(device=device, dtype=dtype)
+    k_pts = int(z.shape[1])
+    d_coord = int(z.shape[2])
+    d_dim = k_pts * d_coord
+
+    is_analytic = isinstance(model, AnalyticControlEnergy)
+    # Use FP64 on AnalyticControlEnergy (no trainable params) for exact KKT convergence;
+    # otherwise match parameter dtype cleanly.
+    eval_dtype = (
+        torch.float64
+        if is_analytic
+        else next((p.dtype for p in model.parameters() if p.is_floating_point()), torch.float32)
+    )
+    if eval_dtype not in (torch.float32, torch.float64):
+        eval_dtype = torch.float32
+
+    obs_d = obs.detach().to(device=device, dtype=eval_dtype)
     mask_d = mask.detach().to(device=device)
     scene_ctx = None
     if isinstance(model, EnergyTransformer):
         with torch.no_grad():
             scene_ctx = model.encode_scene(obs_d, mask_d)
 
-    def _eval_energy(z_in: Tensor) -> Tensor:
-        if scene_ctx is not None and isinstance(model, EnergyTransformer):
-            return model.energy_from_context(scene_ctx, z_in.unsqueeze(1)).sum()
-        return cast(Tensor, model(obs_d, mask_d, z_in).sum())
+    canon_r: float | None = None
+    if scene is not None:
+        mid, rot_c, sc = scene.canonical_frame()
+        canon_r = scene.robot_radius * sc
+    else:
+        mid = np.zeros(2, dtype=np.float64)
+        rot_c = np.eye(2, dtype=np.float64)
+        sc = 1.0
 
-    param = nn.Parameter(z.detach().to(device=device, dtype=dtype).clamp(-bound, bound).clone())
-    d_dim = int(param.numel())
-    eval_cnt = 0
-    last_e = float("inf")
-    last_g_rms = float("inf")
-
-    opt = torch.optim.LBFGS(
-        [param],
-        lr=1.0,
-        max_iter=max(1, max_evals // 2),
-        max_eval=max_evals,
-        tolerance_grad=grad_rms_tol * 0.25,
-        tolerance_change=1e-11,
-        history_size=12,
-        line_search_fn="strong_wolfe",
-    )
-
-    def closure() -> Tensor:
-        nonlocal eval_cnt, last_e, last_g_rms
-        opt.zero_grad()
+    def _eval_eg(z_in: Tensor) -> tuple[float, Tensor]:
+        z_req = z_in.to(device=device, dtype=eval_dtype).requires_grad_(True)
         with torch.autocast(device_type=device.type, enabled=False):
-            # Smooth barrier keeping L-BFGS inside feasible box without non-smooth hard projection
-            e = _eval_energy(param)
-            excess = torch.relu(param.abs() - bound)
-            loss = e + 25.0 * excess.square().sum()
-        loss.backward()
-        eval_cnt += 1
-        last_e = float(e.detach().item())
-        assert param.grad is not None
-        # Projected gradient RMS at boundary
-        g_proj = param.grad.detach().clone()
-        at_hi = (param.detach() >= bound - 1e-6) & (g_proj < 0.0)
-        at_lo = (param.detach() <= -bound + 1e-6) & (g_proj > 0.0)
-        g_proj = torch.where(at_hi | at_lo, torch.zeros_like(g_proj), g_proj)
-        last_g_rms = float(g_proj.norm().item()) / float(np.sqrt(d_dim))
-        return cast(Tensor, loss)
+            if scene_ctx is not None and isinstance(model, EnergyTransformer):
+                e = model.energy_from_context(scene_ctx, z_req.unsqueeze(1)).sum()
+            elif isinstance(model, AnalyticControlEnergy) and canon_r is not None:
+                e = model(obs_d, mask_d, z_req, canonical_robot_radius=canon_r).sum()
+            else:
+                e = cast(Tensor, model(obs_d, mask_d, z_req).sum())
+            g = torch.autograd.grad(e, z_req)[0].detach()
+        return float(e.detach().item()), g
 
-    opt.step(closure)
-    att = param.detach().clamp(-bound, bound)
+    max_fn = max(max_evals, 1024)
+    maxcor_val = max(20, min(32, d_dim + 8))
+    if scene is not None and d_coord == 2:
+        # Exact workspace-local bounded L-BFGS-B matching CoordinateAdapter.project() domain!
+        al = np.linspace(1.0 / (k_pts + 1), k_pts / (k_pts + 1), k_pts, dtype=np.float64)
+        base_c = np.stack([-1.0 + 2.0 * al, np.zeros_like(al)], axis=-1)
+        ang = scene.canonical_rotation_rad
+        w_rot = np.array([[math.cos(ang), -math.sin(ang)], [math.sin(ang), math.cos(ang)]], dtype=np.float64)
+        pad = scene.robot_radius + 1.1e-4
+        bnds = scene.bounds
+        lo = np.tile(np.array([bnds[0] + pad, bnds[1] + pad], dtype=np.float64), k_pts)
+        hi = np.tile(np.array([bnds[2] - pad, bnds[3] - pad], dtype=np.float64), k_pts)
+        # Jacobian d(canonical)/d(local) in row-vector convention: z = sc * ((l @ W^T - mid) @ R^T) - base
+        m_jac = sc * (w_rot.T @ rot_c.T)
 
-    # Final exact projected gradient check at clamped point
-    z_chk = att.clone().requires_grad_(True)
-    with torch.autocast(device_type=device.type, enabled=False):
-        e_chk = _eval_energy(z_chk)
-        g_chk = torch.autograd.grad(e_chk, z_chk)[0].detach()
-    at_hi = (att >= bound - 1e-5) & (g_chk < 0.0)
-    at_lo = (att <= -bound + 1e-5) & (g_chk > 0.0)
-    g_eff = torch.where(at_hi | at_lo, torch.zeros_like(g_chk), g_chk)
-    final_g_rms = float(g_eff.norm().item()) / float(np.sqrt(d_dim))
-    final_e = float(e_chk.detach().item())
+        def _loc_to_z(loc_vec: np.ndarray) -> np.ndarray:
+            return np.asarray(
+                sc * ((loc_vec.reshape(k_pts, 2) @ w_rot.T - mid) @ rot_c.T) - base_c,
+                dtype=np.float64,
+            )
+
+        def _obj_loc(loc_vec: np.ndarray) -> tuple[float, np.ndarray]:
+            z_np = _loc_to_z(loc_vec)
+            e_val, g_z = _eval_eg(torch.from_numpy(z_np).unsqueeze(0))
+            g_loc = (g_z[0].cpu().numpy().astype(np.float64) @ m_jac.T).reshape(-1)
+            return e_val, g_loc
+
+        z0_np = z[0].detach().cpu().numpy().astype(np.float64)
+        w0 = mid + ((z0_np + base_c) / sc) @ rot_c
+        l0 = np.clip(scene.world_to_local_frame(w0).reshape(-1), lo, hi)
+        opt_res = minimize(
+            _obj_loc,
+            l0,
+            jac=True,
+            method="L-BFGS-B",
+            bounds=list(zip(lo, hi, strict=True)),
+            options={
+                "maxcor": maxcor_val,
+                "maxiter": max_fn,
+                "maxfun": max_fn,
+                "ftol": 1e-15,
+                "gtol": grad_rms_tol * 0.05,
+                "maxls": 50,
+            },
+        )
+        g_fin = np.array(opt_res.jac, dtype=np.float64, copy=True)
+        g_fin[(opt_res.x >= hi - 1e-8) & (g_fin < 0.0)] = 0.0
+        g_fin[(opt_res.x <= lo + 1e-8) & (g_fin > 0.0)] = 0.0
+        final_g_rms = float(np.linalg.norm(g_fin) / math.sqrt(float(d_dim)))
+        att_np = _loc_to_z(opt_res.x)
+        final_e = float(opt_res.fun)
+        eval_cnt = int(opt_res.nfev)
+    else:
+        lo = np.full(d_dim, -bound, dtype=np.float64)
+        hi = np.full(d_dim, bound, dtype=np.float64)
+
+        def _obj_box(z_vec: np.ndarray) -> tuple[float, np.ndarray]:
+            e_val, g_z = _eval_eg(torch.from_numpy(z_vec.reshape(1, k_pts, d_coord)))
+            return e_val, g_z[0].cpu().numpy().astype(np.float64).reshape(-1)
+
+        z0_flat = np.clip(z[0].detach().cpu().numpy().astype(np.float64).reshape(-1), lo, hi)
+        opt_res = minimize(
+            _obj_box,
+            z0_flat,
+            jac=True,
+            method="L-BFGS-B",
+            bounds=list(zip(lo, hi, strict=True)),
+            options={
+                "maxcor": maxcor_val,
+                "maxiter": max_fn,
+                "maxfun": max_fn,
+                "ftol": 1e-15,
+                "gtol": grad_rms_tol * 0.05,
+                "maxls": 50,
+            },
+        )
+        g_fin = np.array(opt_res.jac, dtype=np.float64, copy=True)
+        g_fin[(opt_res.x >= hi - 1e-8) & (g_fin < 0.0)] = 0.0
+        g_fin[(opt_res.x <= lo + 1e-8) & (g_fin > 0.0)] = 0.0
+        final_g_rms = float(np.linalg.norm(g_fin) / math.sqrt(float(d_dim)))
+        att_np = opt_res.x.reshape(k_pts, d_coord)
+        final_e = float(opt_res.fun)
+        eval_cnt = int(opt_res.nfev)
+
     converged = bool(final_g_rms <= grad_rms_tol and math.isfinite(final_e))
-
+    att = torch.from_numpy(att_np).to(device=device, dtype=z.dtype).unsqueeze(0)
     sig: tuple[int, ...] = ()
     if scene is not None:
-        sig = scene.route_signature(att[0].cpu().numpy().astype(np.float64))
+        sig = scene.route_signature(att_np)
 
     return BasinQuenchResult(
         converged=converged,
@@ -245,12 +331,20 @@ def _run_fork_branch(
     branch_seed: int = 0,
     sham_seed: int = 99991,
     quench_evals: int = 96,
+    max_post_work: float | None = None,
 ) -> CloneBranchOutcome:
     """Execute one counterfactual continuation from an EXACT snapshot of `base_state`."""
     st = base_state.clone()
     budget = base_budget.snapshot_for_clone()
     start_work = budget.current_work()
-    oracle = InstrumentedEnergyOracle(model, obs, mask, budget)
+    if max_post_work is not None:
+        # Enforce matched post-crossing work horizon across all 8 branches!
+        cap = start_work + max_post_work
+        budget.max_work = cap if budget.max_work is None else min(budget.max_work, cap)
+    _, _, c_scale = scene.canonical_frame()
+    oracle = InstrumentedEnergyOracle(
+        model, obs, mask, budget, canonical_robot_radius=scene.robot_radius * c_scale
+    )
     adapter = CoordinateAdapter(
         scene,
         model,
@@ -260,20 +354,34 @@ def _run_fork_branch(
     )
 
     sham_gen = torch.Generator(device=st.z.device).manual_seed(sham_seed)
+    st.use_tabu_override = False
     if branch == "keep":
-        pass
+        st.mem_bank.set_retention_mode("exponential")
+    elif branch == "constant":
+        # Rebase to exact crossing-time amplitude (no artificial e^{age/tau} jump!)
+        st.mem_bank.set_retention_mode("constant", rebase_step=st.step)
+        st.tabu_bank.centers.clear()
     elif branch == "erase":
         st.mem_bank.clear()
         st.tabu_bank.centers.clear()
     elif branch == "sham":
         st.mem_bank = st.mem_bank.make_sham_rotated(st.z, generator=sham_gen)
+        st.mem_bank.set_retention_mode("exponential")
         st.tabu_bank.centers.clear()
     elif branch == "sham_local":
         st.mem_bank = st.mem_bank.make_sham_local_L_rotated(st.z, generator=sham_gen)
+        st.mem_bank.set_retention_mode("exponential")
         st.tabu_bank.centers.clear()
     elif branch == "tabu":
+        # Keep st.arm unchanged (identical probing & budget); swap ONLY the bias to tabu_bank!
         st.mem_bank.clear()
-        st.arm = "explicit_tabu"
+        st.use_tabu_override = True
+    elif branch == "adaptive":
+        st.mem_bank.set_retention_mode("sign_gate", rebase_step=st.step)
+        st.tabu_bank.centers.clear()
+    elif branch == "fisher_adaptive":
+        st.mem_bank.set_retention_mode("fisher_adaptive", rebase_step=st.step)
+        st.tabu_bank.centers.clear()
 
     gen = torch.Generator(device=st.z.device).manual_seed(branch_seed)
     max_rem = int(coupled_noises.shape[0])
@@ -329,6 +437,7 @@ def _run_fork_branch(
         steps_after_clone=steps_run,
         work_after_clone=max(0.0, budget.current_work() - start_work),
         final_state_sha256=_tensor_sha256(st.z),
+        gate_closed_fraction=st.mem_bank.gate_closed_fraction(),
     )
 
 
@@ -346,12 +455,15 @@ def run_crucial_cloning_trial(
     barrier_net: BarrierGeometryNet | None = None,
     disable_future_writes: bool = True,
     allow_erase_writes: bool = False,
-    quench_evals: int = 128,
+    quench_evals: int = 512,
     seed: int = 0,
     device: torch.device | None = None,
 ) -> CrucialCloningTrial:
-    """Execute one state-faithful 5-branch Crucial Cloning trial with certified L-BFGS quench."""
+    """Execute one state-faithful 8-branch Crucial Cloning trial with exact bounded L-BFGS-B quench."""
     cfg = cfg or SolverConfig()
+    # Disable opening probe on the cloning prefix so the solver genuinely settles into the origin trap first
+    prefix_cfg = replace(cfg, opening_probe=False)
+    fork_cfg = replace(cfg, opening_probe=False)
     dev = device or torch.device("cpu")
     dtype = next((p.dtype for p in model.parameters() if p.is_floating_point()), torch.float32)
     gen = torch.Generator(device=dev).manual_seed(seed)
@@ -366,7 +478,10 @@ def run_crucial_cloning_trial(
     )
 
     budget = OracleBudgetCounter(max_work=total_work)
-    oracle = InstrumentedEnergyOracle(model, obs, mask, budget)
+    _, _, c_scale = scene.canonical_frame()
+    oracle = InstrumentedEnergyOracle(
+        model, obs, mask, budget, canonical_robot_radius=scene.robot_radius * c_scale
+    )
     adapter = CoordinateAdapter(
         scene,
         model,
@@ -375,7 +490,7 @@ def run_crucial_cloning_trial(
         clearance_eps=cfg.clearance_eps,
     )
     state = init_solver_state(
-        prefix_arm, adapter, oracle, z0, cfg, barrier_net=barrier_net, record_history=False
+        prefix_arm, adapter, oracle, z0, prefix_cfg, barrier_net=barrier_net, record_history=False
     )
 
     if state.solved:
@@ -406,7 +521,7 @@ def run_crucial_cloning_trial(
             state,
             adapter,
             oracle,
-            cfg,
+            prefix_cfg,
             barrier_net=barrier_net,
             gen=gen,
             max_steps=max_prefix_steps,
@@ -416,10 +531,11 @@ def run_crucial_cloning_trial(
         if not ok_step:
             break
 
-        # Mirror deposited memory centers into tabu_bank so Tabu fork matches exact deposit history!
-        if state.last_deposited and state.mem_bank.records:
-            last_rec = state.mem_bank.records[-1]
-            state.tabu_bank.deposit(last_rec.center, last_rec.birth_step)
+        # Mirror exact deposited record into tabu_bank (safe even after eviction!)
+        if state.last_deposited and state.last_deposited_record is not None:
+            state.tabu_bank.deposit(
+                state.last_deposited_record.center, state.last_deposited_record.birth_step
+            )
 
         if state.solved:
             return CrucialCloningTrial(
@@ -437,8 +553,13 @@ def run_crucial_cloning_trial(
                 branches={},
             )
 
-        # Check offline whether a certified basin crossing occurred after at least one intervention
-        if origin_q.converged and state.interventions > 0 and (state.last_intervened or state.step % 6 == 0):
+        # Require ACTIVE deposited memory before declaring a certified basin crossing!
+        if (
+            origin_q.converged
+            and state.interventions > 0
+            and len(state.mem_bank.records) > 0
+            and (state.last_intervened or state.step % 6 == 0)
+        ):
             q_now = quench_to_basin(
                 model, obs, mask, state.z, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
             )
@@ -474,6 +595,7 @@ def run_crucial_cloning_trial(
     coupled = torch.randn((max_post_steps, 1, k_waypoints, 2), device=dev, dtype=dtype, generator=gen)
 
     branches: dict[CloneBranch, CloneBranchOutcome] = {}
+    post_work_cap = min(min_remaining_work * 2.0, budget.remaining_work())
     for br in ALL_CLONE_BRANCHES:
         branches[br] = _run_fork_branch(
             br,
@@ -484,7 +606,7 @@ def run_crucial_cloning_trial(
             state,
             budget,
             origin_q,
-            cfg,
+            fork_cfg,
             coupled,
             barrier_net=barrier_net,
             disable_future_writes=disable_future_writes,
@@ -492,6 +614,7 @@ def run_crucial_cloning_trial(
             branch_seed=seed + 55551,
             sham_seed=seed + 99991,
             quench_evals=quench_evals,
+            max_post_work=post_work_cap,
         )
 
     return CrucialCloningTrial(

@@ -50,12 +50,17 @@ class ExperimentConfig:
     lanczos_steps: int
     probe_radii: tuple[float, ...]
     memory_capacity: int
+    budgets: tuple[str, ...]
+    wall_budget_ms: float | None
     cloning_screening_roots: int
+    cloning_target_forks: int
+    cloning_families: tuple[str, ...]
     cloning_post_work: float
     # Evolution & stats
     evo_population: int
     evo_generations: int
     bootstrap_replicates: int
+    confirmatory: bool
     raw: dict[str, Any] = field(default_factory=dict)
 
 
@@ -98,6 +103,12 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
     bs = int(en.get("batch_size", 32))
     mbs = int(en.get("microbatch_size", min(32, bs)))
 
+    raw_clone_fams = cl.get("families", ["u_trap", "nested", "twins"])
+    cloning_fams = tuple(canonical_family_name(f) for f in raw_clone_fams)
+    raw_budgets = tuple(str(b) for b in bm.get("budgets", ["oracle"]))
+    raw_wall_ms = bm.get("wall_ms")
+    wall_budget_ms = float(raw_wall_ms) if raw_wall_ms is not None else None
+
     return ExperimentConfig(
         preset=str(raw.get("preset", path.stem)),
         seed=int(raw.get("seed", 1702)),
@@ -130,10 +141,15 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
         lanczos_steps=int(bm.get("lanczos_steps", 4)),
         probe_radii=tuple(float(r) for r in bm.get("probe_radii", [0.04, 0.10, 0.22, 0.44])),
         memory_capacity=int(bm.get("memory_capacity", 8)),
+        budgets=raw_budgets,
+        wall_budget_ms=wall_budget_ms,
         cloning_screening_roots=int(cl.get("screening_roots", 48)),
+        cloning_target_forks=int(cl.get("target_forks", 16)),
+        cloning_families=cloning_fams,
         cloning_post_work=float(cl.get("return_horizon_calls", cl.get("post_crossing_calls", 96))),
         evo_population=int(ev.get("population", 8)),
         evo_generations=int(ev.get("generations", 6)),
         bootstrap_replicates=int(st.get("bootstrap_replicates", 1000)),
+        confirmatory=bool(st.get("confirmatory", False)),
         raw=raw,
     )

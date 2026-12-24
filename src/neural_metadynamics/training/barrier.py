@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import torch
@@ -24,7 +24,6 @@ from neural_metadynamics.inference.oracle import InstrumentedEnergyOracle
 from neural_metadynamics.inference.probing import run_nonlocal_probes
 from neural_metadynamics.inference.solvers import (
     CoordinateAdapter,
-    SolverArm,
     SolverConfig,
     init_solver_state,
     step_solver_once,
@@ -71,9 +70,12 @@ def _short_rollout_eval(
     *,
     steps: int = 36,
 ) -> tuple[bool, float]:
-    """Fast coupled continuation scoring one candidate intervention (solved, best_clearance)."""
+    """Unconfounded coupled continuation: identical local descent for jump-only vs memory!"""
     budget = OracleBudgetCounter(max_work=float(steps * 3 + 8))
-    oracle = InstrumentedEnergyOracle(model, obs, mask, budget)
+    _, _, c_scale = scene.canonical_frame()
+    oracle = InstrumentedEnergyOracle(
+        model, obs, mask, budget, canonical_robot_radius=scene.robot_radius * c_scale
+    )
     adapter = CoordinateAdapter(
         scene,
         model,
@@ -81,8 +83,14 @@ def _short_rollout_eval(
         use_workspace_projection=cfg.use_workspace_projection,
         clearance_eps=cfg.clearance_eps,
     )
-    arm: SolverArm = "heuristic_anisotropic" if mem_bank is not None else "ems_gd"
-    st = init_solver_state(arm, adapter, oracle, z_start, cfg)
+    # Identical arm & disabled probing in BOTH branches so ONLY the deposited memory differs!
+    eval_cfg = replace(
+        cfg,
+        opening_probe=False,
+        stagnation_window=steps + 10,
+        intervention_cooldown=steps + 10,
+    )
+    st = init_solver_state("heuristic_anisotropic", adapter, oracle, z_start, eval_cfg)
     if mem_bank is not None:
         st.mem_bank = mem_bank.clone()
     gen = torch.Generator(device=z_start.device).manual_seed(17)
@@ -93,7 +101,7 @@ def _short_rollout_eval(
             st,
             adapter,
             oracle,
-            cfg,
+            eval_cfg,
             gen=gen,
             max_steps=steps,
             allow_memory_writes=False,
@@ -193,17 +201,26 @@ def collect_counterfactual_interventions(
                 best_jump_solved = ok_j
                 best_jump_cl = cl_j
 
-        # Counterfactual write-benefit test: jump+anisotropic-ridge vs jump-only under IDENTICAL noise!
+        # Counterfactual write-benefit test: IDENTICAL starting state & noise for jump vs memory!
         v_esc = probes.signed_directions[best_d]
         r_esc = float(probes.radii[best_r].item())
         sigma_esc = max(0.05, 0.437 * r_esc)
         barrier_h = float(delta_e[best_d].max().clamp(min=0.05).item())
         amp_t = min(3.5, max(0.4, 1.25 * barrier_h))
-        mem = AnisotropicMemoryBank(capacity=cfg.memory_capacity, geometry="low_rank_ridge", max_force=cfg.force_cap)
-        mem.deposit(st_pre.z, (v_esc / sigma_esc).unsqueeze(-1), amp_t, cfg.lifetime_scale, 0)
-        z_mem_start = adapter.project(0.35 * st_pre.z + 0.65 * probes.probe_points[best_d, best_r].unsqueeze(0))
+        mem = AnisotropicMemoryBank(
+            capacity=cfg.memory_capacity, geometry="low_rank_ridge", max_force=cfg.force_cap
+        )
+        mem.deposit(
+            st_pre.z,
+            (v_esc / sigma_esc).unsqueeze(-1),
+            amp_t,
+            cfg.lifetime_scale,
+            0,
+            route_tangent=v_esc,
+        )
+        z_shared_start = probes.probe_points[best_d, best_r].unsqueeze(0)
         ok_m, cl_m = _short_rollout_eval(
-            sc, energy_model, obs, mask, z_mem_start, mem, cfg, coupled, steps=rollout_steps
+            sc, energy_model, obs, mask, z_shared_start, mem, cfg, coupled, steps=rollout_steps
         )
 
         if (ok_m and not best_jump_solved) or (ok_m == best_jump_solved and cl_m > best_jump_cl + 0.01):
@@ -289,10 +306,22 @@ def train_barrier_geometry_net(
         l_write = F.binary_cross_entropy_with_logits(pred.write_logit, y_wb)
         l_sol = F.binary_cross_entropy_with_logits(pred.success_logit, y_sol)
         l_ret = F.binary_cross_entropy_with_logits(pred.return_risk_logit, y_ret)
+        # Supervise ALL deployed heads (incl. basis_weights [B, M, rank], all rank widths, and lifetime!)
+        target_basis = F.one_hot(y_dir, num_classes=max_m).float()  # [B, M]
+        l_basis = (pred.basis_weights[:, :, 0] - target_basis).square().mean()
+        if pred.basis_weights.shape[2] > 1:
+            l_basis = l_basis + 0.25 * (pred.basis_weights[:, :, 1:].square().mean())
+        y_life = torch.where(y_wb > 0.5, torch.full_like(y_wb, 48.0), torch.full_like(y_wb, 16.0))
+        l_life = ((pred.lifetime - y_life) / 48.0).square().mean()
+        l_wid = (pred.widths[:, 0] - y_wid).square().mean()
+        if pred.widths.shape[1] > 1:
+            l_wid = l_wid + 0.25 * (pred.widths[:, 1:] - y_wid.unsqueeze(-1) * 1.5).square().mean()
         l_geom = (
-            (pred.widths[:, 0] - y_wid).square().mean()
+            l_wid
             + 0.25 * (pred.amplitude - y_amp).square().mean()
             + (pred.jump_fraction - y_jf).square().mean()
+            + 0.5 * l_basis
+            + 0.25 * l_life
         )
         loss = l_dir + l_rad + 0.5 * l_write + 0.5 * l_sol + 0.5 * l_ret + 0.25 * l_geom
         loss.backward()

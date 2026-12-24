@@ -117,7 +117,10 @@ def run_batched_solver(
         obs = torch.tensor(sc.to_canonical_obstacles(), dtype=dtype, device=dev).unsqueeze(0)
         mask = torch.ones((1, sc.obstacles.shape[0]), dtype=torch.bool, device=dev)
         budget = OracleBudgetCounter(max_work=max_work, max_wall_s=max_wall_s)
-        oracle = InstrumentedEnergyOracle(model, obs, mask, budget)
+        _, _, c_scale = sc.canonical_frame()
+        oracle = InstrumentedEnergyOracle(
+            model, obs, mask, budget, canonical_robot_radius=sc.robot_radius * c_scale
+        )
         z0 = torch.zeros((1, k_waypoints, 2), dtype=dtype, device=dev)
         sc_seed = int(mix_seed(seed, (sc.scene_group_id << 16) ^ sc.scene_id) & 0x7FFFFFFF)
         out.append(

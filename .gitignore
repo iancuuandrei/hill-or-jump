@@ -36,6 +36,12 @@ results/shards/
 *.exe
 native/.nmd_native_build.sha256
 
+# Lean 4 / Lake build cache
+lean/.lake/
+*.olean
+*.ilean
+*.trace
+
 # IDE / OS
 .vscode/
 .idea/

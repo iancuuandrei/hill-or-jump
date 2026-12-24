@@ -1,7 +1,6 @@
-# Data, Compute & Evaluation Contract
+# Data, Compute & Evaluation Contract — `hill-or-jump`
 
-> Fail-closed specification for `neural-metadynamics`.
-> SHA-256 proves artifact integrity. It does not prove nobody looked at the test set.
+> **TL;DR:** Fail-closed data split, collision-verification, budget-fairness, and anti-leakage rules governing every experiment in `hill-or-jump`. SHA-256 checksums verify artifact integrity; the preregistration log documents test-split access.
 
 ## 1. Problem and validity
 - State: `z ∈ R^(W×2)`, free waypoints, fixed endpoints, linear interpolation. Primary `W = 8`; scaling `W = 32`.

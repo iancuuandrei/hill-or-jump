@@ -1,0 +1,50 @@
+import HillOrJump.EscapeThreshold
+import HillOrJump.AnisotropicHill
+import HillOrJump.PersistenceAndEqM
+import HillOrJump.AdaptiveForgetting
+
+/-!
+# Axiom Verification Certificate
+
+Compiling this file via `lake build` prints the exact Lean axioms used by every main
+theorem in `HillOrJump`. A valid machine-checked certificate uses ONLY Lean's standard
+foundational axioms (`propext`, `Classical.choice`, `Quot.sound`) and NEVER `sorryAx`.
+-/
+
+#print axioms HillOrJump.EscapeThreshold.theorem_1_1_three_jet
+#print axioms HillOrJump.EscapeThreshold.theorem_1_1_local_instability
+#print axioms HillOrJump.EscapeThreshold.hasDerivAt_F_total_factorized
+#print axioms HillOrJump.EscapeThreshold.lambert_threshold_equiv
+#print axioms HillOrJump.EscapeThreshold.theorem_1_1_escape_iff
+#print axioms HillOrJump.EscapeThreshold.theorem_1_1_spurious_interior_minimum
+#print axioms HillOrJump.EscapeThreshold.theorem_1_1_no_uniform_gaussian_rule
+#print axioms HillOrJump.EscapeThreshold.corollary_1_2_width_at_phi
+#print axioms HillOrJump.EscapeThreshold.corollary_1_2_height_at_phi
+#print axioms HillOrJump.EscapeThreshold.corollary_1_2_golden_ratio_global_min
+#print axioms HillOrJump.EscapeThreshold.corollary_1_3_decay_window
+
+#print axioms HillOrJump.AnisotropicHill.theorem_1_4_beta_c_le_rayleigh
+#print axioms HillOrJump.AnisotropicHill.theorem_1_4_rank1_onset
+#print axioms HillOrJump.AnisotropicHill.theorem_1_4_rank_r_morse_index_bound
+#print axioms HillOrJump.AnisotropicHill.theorem_1_4_localized_morse_index_bound
+#print axioms HillOrJump.AnisotropicHill.theorem_1_4_zero_transverse_force
+#print axioms HillOrJump.AnisotropicHill.theorem_1_4_transverse_leakage
+#print axioms HillOrJump.AnisotropicHill.proposition_3_2_nonlocal_probe_decides
+
+#print axioms HillOrJump.PersistenceAndEqM.theorem_2_memoryless_two_cycle_never_reaches_goal
+#print axioms HillOrJump.PersistenceAndEqM.theorem_2_retention_threshold_bounds
+#print axioms HillOrJump.PersistenceAndEqM.theorem_2_corridor_force_le_iff
+#print axioms HillOrJump.PersistenceAndEqM.theorem_2_corridor_equilibrium_exists
+#print axioms HillOrJump.PersistenceAndEqM.proposition_4_2_eqm_target_identity
+#print axioms HillOrJump.PersistenceAndEqM.proposition_4_3_contrastive_margin
+#print axioms HillOrJump.PersistenceAndEqM.proposition_4_4_se2_invariance
+#print axioms HillOrJump.PersistenceAndEqM.proposition_4_5_exp_tilt_deriv_eq_neg_cov
+#print axioms HillOrJump.PersistenceAndEqM.proposition_4_6_fisher_information_identity
+
+#print axioms HillOrJump.AdaptiveForgetting.sign_gate_pathwise_dominance
+#print axioms HillOrJump.AdaptiveForgetting.sign_gate_success_inclusion
+#print axioms HillOrJump.AdaptiveForgetting.every_constant_retention_fails
+#print axioms HillOrJump.AdaptiveForgetting.reaches_goal_iff
+#print axioms HillOrJump.AdaptiveForgetting.adaptive_forgetting_dominance
+#print axioms HillOrJump.AdaptiveForgetting.separation_nonempty
+#print axioms HillOrJump.AdaptiveForgetting.exponential_lifetime_iff
