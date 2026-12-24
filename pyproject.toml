@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neural-metadynamics"
+version = "0.1.0"
+description = "Neural Metadynamics: Learning Nonlocal Barrier Geometry for Adaptive Energy-Based Reasoning"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Andrei-Anton Iancu" }]
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.1",
+    "scipy>=1.14",
+    "torch>=2.7",
+    "pyyaml>=6.0",
+    "tqdm>=4.67",
+]
+
+[project.urls]
+Repository = "https://github.com/iancuuandrei/neural-metadynamics"
+Issues = "https://github.com/iancuuandrei/neural-metadynamics/issues"
+
+[project.optional-dependencies]
+evolution = ["cma>=4.0"]
+research = ["matplotlib>=3.9"]
+colab = ["matplotlib>=3.9", "cma>=4.0"]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.9",
+    "mypy>=1.14",
+    "types-PyYAML>=6.0",
+    "types-tqdm>=4.67",
+]
+
+[project.scripts]
+nmd = "neural_metadynamics.cli:main"
+nmd-generate = "neural_metadynamics.cli:main_generate"
+nmd-train = "neural_metadynamics.cli:main_train"
+nmd-eval = "neural_metadynamics.cli:main_eval"
+nmd-clone = "neural_metadynamics.cli:main_clone"
+nmd-evolve = "neural_metadynamics.cli:main_evolve"
+nmd-sat = "neural_metadynamics.cli:main_sat"
+nmd-report = "neural_metadynamics.cli:main_report"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+neural_metadynamics = ["py.typed"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+ignore_missing_imports = true
+show_error_codes = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "native: requires compiled native C++20 library",
+    "cuda: requires CUDA GPU",
+    "slow: extended numerical checks",
+    "publication: full multi-seed publication runs",
+]

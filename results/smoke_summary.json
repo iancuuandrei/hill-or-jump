@@ -1,0 +1,102 @@
+{
+  "train_device": "cuda",
+  "eval_device": "cpu",
+  "device": "cuda",
+  "native_cpp20": true,
+  "train_accepted_scenes": 48,
+  "train_attempted_scenes": 48,
+  "final_val_eqm_loss": 0.4284236232439677,
+  "learned_eqm_arms": {
+    "ems_gd": {
+      "solve_rate": 0.2857142857142857,
+      "rmst_work": 195.42857142857142
+    },
+    "ems_nag": {
+      "solve_rate": 0.2857142857142857,
+      "rmst_work": 188.57142857142858
+    },
+    "ems_ula": {
+      "solve_rate": 0.21428571428571427,
+      "rmst_work": 215.42857142857142
+    },
+    "ems_restarts": {
+      "solve_rate": 0.21428571428571427,
+      "rmst_work": 215.42857142857142
+    },
+    "shape_hamiltonian": {
+      "solve_rate": 0.2857142857142857,
+      "rmst_work": 198.71428571428572
+    },
+    "probe_and_jump": {
+      "solve_rate": 0.2857142857142857,
+      "rmst_work": 196.57142857142858
+    },
+    "isotropic_metadynamics": {
+      "solve_rate": 0.2857142857142857,
+      "rmst_work": 196.57142857142858
+    },
+    "explicit_tabu": {
+      "solve_rate": 0.2857142857142857,
+      "rmst_work": 196.57142857142858
+    },
+    "neural_metadynamics": {
+      "solve_rate": 0.2857142857142857,
+      "rmst_work": 196.57142857142858
+    }
+  },
+  "analytic_arms": {
+    "ems_gd": {
+      "solve_rate": 0.21428571428571427,
+      "rmst_work": 207.42857142857142
+    },
+    "ems_nag": {
+      "solve_rate": 0.21428571428571427,
+      "rmst_work": 206.0
+    },
+    "ems_ula": {
+      "solve_rate": 0.21428571428571427,
+      "rmst_work": 211.42857142857142
+    },
+    "ems_restarts": {
+      "solve_rate": 0.21428571428571427,
+      "rmst_work": 211.42857142857142
+    },
+    "shape_hamiltonian": {
+      "solve_rate": 0.21428571428571427,
+      "rmst_work": 211.14285714285714
+    },
+    "probe_and_jump": {
+      "solve_rate": 0.35714285714285715,
+      "rmst_work": 193.28571428571428
+    },
+    "isotropic_metadynamics": {
+      "solve_rate": 0.21428571428571427,
+      "rmst_work": 208.71428571428572
+    },
+    "explicit_tabu": {
+      "solve_rate": 0.21428571428571427,
+      "rmst_work": 208.71428571428572
+    },
+    "neural_metadynamics": {
+      "solve_rate": 0.35714285714285715,
+      "rmst_work": 194.42857142857142
+    }
+  },
+  "crucial_cloning_nested": {
+    "total_trials": 3,
+    "reached_crossing": 3,
+    "branch_solve_rates": {
+      "keep": 0.0,
+      "erase": 0.0,
+      "sham": 0.0,
+      "tabu": 0.0
+    },
+    "branch_return_rates": {
+      "keep": 0.0,
+      "erase": 0.0,
+      "sham": 0.0,
+      "tabu": 0.0
+    }
+  },
+  "elapsed_s": 817.42
+}

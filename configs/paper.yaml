@@ -1,0 +1,179 @@
+schema_version: 1
+preset: paper
+seed: 1703
+device: cuda
+precision: float32
+audit_precision: float64
+deterministic_audit: true
+
+scene:
+  families: [u_trap, narrow, nested, deceptive, asymmetric, twins]
+  train_families: [narrow, deceptive, asymmetric]
+  ood_families: [u_trap, nested, twins]
+  difficulty: [easy, medium, hard]
+  waypoints: 8
+  transfer_waypoints: 16
+  robot_radius: 0.025
+  clearance_epsilon: 0.00001
+  train_roots: 60000
+  validation_roots: 6000
+  qualification_roots_per_family: 512
+  test_roots_per_family: 512
+  ablation_roots_per_family: 128
+  representation_audit_roots_per_family: 128
+  demonstrations_per_root: 4
+  rotation: true
+  reflection: true
+  hidden_orthogonal: true
+  twin_radius: 0.08
+  sensor_radius: 0.18
+  knn: 8
+
+energy:
+  variants:
+    - local_eqm
+    - local_eqm_cl
+    - global_eqm
+    - global_eqm_cl
+  primary: local_eqm_cl
+  seeds: [11, 23, 47]
+  width: 128
+  depth: 4
+  heads: 4
+  ff_mult: 3
+  activation: silu
+  energy_head: squared_norm
+  batch_size: 256
+  microbatch_size: 32
+  updates: 100000
+  optimizer: adamw
+  lr: 0.0002
+  weight_decay: 0.01
+  eqm_lambda: 1.0
+  contrastive_beta: 0.1
+  negatives: 4
+  max_grad_norm: 1.0
+  ema: 0.999
+  checkpoint_every: 1000
+  select_on: validation_only
+
+phase0:
+  sigma_points: 401
+  sigma_range: [0.08, 1.25]
+  alpha_points: 301
+  alpha_range: [0.5, 4.0]
+  kappa: [0.1, 1.0, 10.0]
+  normalized_steps: [0.01, 0.05, 0.2]
+  perturbations: [0.000001, 0.001, 0.01]
+  numerical_ode_cases: 4096
+
+sat:
+  mode: archived_and_reproduction
+  sizes: [64, 96, 128, 192, 256]
+  formulas_per_size: [300, 300, 300, 300, 60]
+  cpu_ms: [0.15, 0.40, 1.0, 3.0, 6.0]
+  flip_limits: [400, 1200, 3000, 9000, 18000]
+  search_seeds: [1, 2, 3, 4, 5, 6]
+  clause_ratio: 4.26
+  independent_verification: true
+
+benchmark:
+  methods:
+    - ems_gd
+    - ems_ula
+    - ems_restarts
+    - shape_hamiltonian
+    - probe_and_jump
+    - isotropic_metadynamics
+    - explicit_tabu
+    - neural_metadynamics
+    - evolved_nmd
+  budgets: [oracle, wall]
+  oracle_calls: 256
+  oracle_checkpoints: [32, 64, 128, 256]
+  wall_budget: calibrated
+  wall_reference_gd_steps: 128
+  wall_calibration_roots: 256
+  latency_batch_size: 1
+  throughput_batch_size: 64
+  search_seeds: [101]
+  repeated_search_seeds: [101, 103, 107, 109]
+  repeated_search_subset_per_family: 128
+  lanczos_steps: 4
+  probe_radii: [0.04, 0.10, 0.22, 0.44]
+  probe_directions: 4
+  both_signs: true
+  memory_capacity: 8
+  stagnation_window: 8
+  stagnation_energy: 0.0001
+  stagnation_grad_rms: 0.001
+
+audit:
+  twin_perturbations: 64
+  energy_tolerance: 1.0e-10
+  gradient_tolerance: 1.0e-9
+  hessian_tolerance: 1.0e-8
+  orthogonal_draws: 4
+  quench_max_calls: 256
+  min_grad_rms: 1.0e-5
+  min_eig_relative: 1.0e-6
+  perturbation_requenches: 32
+  minimum_recoveries: 30
+
+cloning:
+  mode: first_verified_crossing
+  screening_roots: 8192
+  target_forks: 1536
+  families: [u_trap, nested, twins]
+  branches: [keep, erase, sham, tabu]
+  minimum_remaining_calls: 128
+  return_horizon_calls: 128
+  basin_distance_rms: 0.001
+  basin_energy_relative: 0.000001
+  disable_future_writes: true
+  secondary_online_writes: true
+  one_fork_per_root: true
+
+evolution:
+  algorithm: cma_es
+  controller: linear_10_6
+  seeds: [131, 137, 139]
+  population: 24
+  parents: 12
+  generations: 80
+  initial_sigma: 0.3
+  episodes_per_candidate: 192
+  matched_constant_control: true
+  heterogeneous: true
+
+arm:
+  dof: 6
+  waypoints: 8
+  link_lengths: [0.30, 0.25, 0.20, 0.16, 0.12, 0.10]
+  link_radius: 0.015
+  roots: 1536
+  self_collision: true
+  continuous_verification: true
+  transfer_tiers: [T1, T2, T3, T4]
+
+statistics:
+  independent_unit: scene_root
+  bootstrap_replicates: 10000
+  bootstrap_seed: 88731
+  confidence: 0.95
+  alpha: 0.05
+  correction: holm
+  confirmatory_tests: 32
+  minimum_main_effect_pp: 3
+  minimum_clone_effect_pp: 5
+  jump_noninferiority_margin_pp: 3
+  confirmatory: true
+
+archive:
+  raw_trials: true
+  checkpoint_hashes: true
+  geometry_hashes: true
+  budget_ledgers: true
+  clone_state_hashes: true
+  atomic_shards: true
+  resumable: true

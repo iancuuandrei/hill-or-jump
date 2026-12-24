@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: "Neural Metadynamics: Learning Nonlocal Barrier Geometry for Adaptive Energy-Based Reasoning"
+message: "If you use this software or benchmark suite, please cite it using the metadata below."
+type: software
+authors:
+  - family-names: Iancu
+    given-names: Andrei-Anton
+repository-code: "https://github.com/iancuuandrei/neural-metadynamics"
+url: "https://github.com/iancuuandrei/neural-metadynamics"
+license: MIT
+version: "0.1.0"
+date-released: "2026-12-24"
+keywords:
+  - energy-based-models
+  - equilibrium-matching
+  - metadynamics
+  - nonlocal-barrier-geometry
+  - trajectory-planning
+  - test-time-compute
+  - evolutionary-computation

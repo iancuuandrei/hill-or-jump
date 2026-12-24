@@ -1,0 +1,97 @@
+schema_version: 1
+preset: dev
+seed: 1702
+target_runtime_s: 900
+device: cuda
+precision: float32
+audit_precision: float64
+
+scene:
+  families: [u_trap, narrow, nested, deceptive, asymmetric, twins]
+  train_families: [narrow, deceptive, asymmetric]
+  ood_families: [u_trap, nested, twins]
+  waypoints: 8
+  robot_radius: 0.025
+  roots_per_family: 12
+  train_roots: 2048
+  validation_roots: 256
+  rotation: true
+  reflection: true
+  hidden_orthogonal: true
+  twin_radius: 0.08
+  sensor_radius: 0.18
+  knn: 8
+
+energy:
+  variants: [local_eqm_cl, global_eqm_cl]
+  seeds: [11]
+  width: 64
+  depth: 3
+  heads: 4
+  ff_mult: 2
+  batch_size: 32
+  updates: 600
+  lr: 0.0002
+  eqm_lambda: 1.0
+  contrastive_beta: 0.1
+  negatives: 2
+  max_grad_norm: 1.0
+  ema: 0.999
+
+phase0:
+  sigma_points: 151
+  alpha_points: 101
+  numerical_ode_cases: 128
+
+sat:
+  mode: diagnostic
+  sizes: [64, 96, 128]
+  formulas_per_size: 20
+  search_seeds: [1, 2]
+
+benchmark:
+  methods:
+    - ems_gd
+    - ems_ula
+    - ems_restarts
+    - shape_hamiltonian
+    - probe_and_jump
+    - isotropic_metadynamics
+    - explicit_tabu
+    - neural_metadynamics
+    - evolved_nmd
+  budgets: [oracle, wall]
+  oracle_calls: 96
+  wall_ms: 100
+  search_seeds: [101]
+  lanczos_steps: 3
+  probe_radii: [0.06, 0.16, 0.36]
+  probe_directions: 3
+  memory_capacity: 4
+  batch_oracle_scenes: 32
+
+audit:
+  twin_perturbations: 16
+  full_hessian_roots: 12
+  orthogonal_draws: 2
+
+cloning:
+  mode: screened
+  screening_roots: 96
+  target_forks: 16
+  post_crossing_calls: 48
+  disable_future_writes: true
+
+evolution:
+  mode: pilot
+  population: 8
+  generations: 4
+  episodes_per_candidate: 12
+
+arm:
+  mode: analytic_transfer
+  roots: 12
+
+statistics:
+  bootstrap_replicates: 1000
+  confirmatory: false

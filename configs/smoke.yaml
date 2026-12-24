@@ -1,0 +1,90 @@
+schema_version: 1
+preset: smoke
+seed: 1701
+target_runtime_s: 115
+device: cuda
+precision: float32
+audit_precision: float64
+
+scene:
+  families: [u_trap, narrow, nested, deceptive, asymmetric, twins]
+  waypoints: 8
+  robot_radius: 0.025
+  roots_per_family: 2
+  train_roots: 128
+  validation_roots: 24
+  rotation: true
+  reflection: true
+  hidden_orthogonal: true
+  twin_radius: 0.08
+  sensor_radius: 0.18
+  knn: 8
+
+energy:
+  variants: [local_eqm_cl]
+  seeds: [11]
+  width: 48
+  depth: 2
+  heads: 4
+  ff_mult: 2
+  batch_size: 16
+  updates: 32
+  lr: 0.0002
+  eqm_lambda: 1.0
+  contrastive_beta: 0.1
+  negatives: 1
+  max_grad_norm: 1.0
+
+phase0:
+  sigma_points: 41
+  alpha_points: 31
+  numerical_ode_cases: 12
+
+sat:
+  mode: fixture
+  sizes: [64]
+  formulas_per_size: 4
+  search_seeds: [1]
+
+benchmark:
+  methods:
+    - ems_gd
+    - ems_ula
+    - ems_restarts
+    - shape_hamiltonian
+    - probe_and_jump
+    - isotropic_metadynamics
+    - explicit_tabu
+    - neural_metadynamics
+    - evolved_nmd
+  budgets: [oracle, wall]
+  oracle_calls: 32
+  wall_ms: 60
+  search_seeds: [101]
+  lanczos_steps: 2
+  probe_radii: [0.08, 0.30]
+  probe_directions: 2
+  memory_capacity: 2
+
+audit:
+  twin_perturbations: 4
+  full_hessian_roots: 2
+
+cloning:
+  mode: analytic_fixture
+  target_forks: 4
+  post_crossing_calls: 16
+
+evolution:
+  mode: wiring_test
+  population: 4
+  generations: 1
+  episodes_per_candidate: 4
+
+arm:
+  mode: fixture
+  roots: 2
+
+statistics:
+  bootstrap_replicates: 100
+  confirmatory: false
