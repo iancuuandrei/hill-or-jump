@@ -31,6 +31,9 @@ class EqMLossOutput:
     eqm: Tensor
     contrastive: Tensor
     margin: Tensor
+    pos_energy: Tensor
+    neg_energy: Tensor
+    neg_ranked_higher: Tensor
 
 
 def compute_eqm_ems_loss(
@@ -75,6 +78,9 @@ def compute_eqm_ems_loss(
         zero = torch.zeros((), device=clean_f.device, dtype=target_dtype)
         loss_cl = zero
         loss_margin = zero
+        pos_e_mean = e_pos.detach().mean()
+        neg_e_mean = zero
+        neg_rank_rate = zero
 
         has_neg = negative_z is not None and negative_z.numel() > 0 and negative_z.shape[1] > 0
         need_cl = has_neg and cfg.contrastive_weight > 0.0
@@ -122,12 +128,32 @@ def compute_eqm_ems_loss(
                 valid_f = has_any_valid.to(dtype=target_dtype)
                 per_row = F.cross_entropy(logits, labels, reduction="none")
                 loss_cl = (per_row * valid_f).sum() / valid_f.sum().clamp(min=1.0)
+                if not need_mg:
+                    vm_f = v_mask.to(dtype=target_dtype)
+                    denom = vm_f.sum().clamp(min=1.0)
+                    neg_e_mean = (e_neg.detach() * vm_f).sum() / denom
+                    neg_rank_rate = ((e_neg.detach() > e_pos.detach().unsqueeze(1)).to(dtype=target_dtype) * vm_f).sum() / denom
             if need_mg:
                 e_clean = parts_out[cursor][:, 0]
                 e_invalid = parts_out[cursor + 1]
                 vm_f = v_mask.to(dtype=target_dtype)
                 hinge = F.relu(cfg.margin + e_clean.unsqueeze(1) - e_invalid).square()
                 loss_margin = (hinge * vm_f).sum() / vm_f.sum().clamp(min=1.0)
+                denom = vm_f.sum().clamp(min=1.0)
+                pos_e_mean = e_clean.detach().mean()
+                neg_e_mean = (e_invalid.detach() * vm_f).sum() / denom
+                neg_rank_rate = (
+                    ((e_invalid.detach() > e_clean.detach().unsqueeze(1)).to(dtype=target_dtype) * vm_f).sum()
+                    / denom
+                )
 
         total = loss_eqm + cfg.contrastive_weight * loss_cl + cfg.margin_weight * loss_margin
-        return EqMLossOutput(total=total, eqm=loss_eqm, contrastive=loss_cl, margin=loss_margin)
+        return EqMLossOutput(
+            total=total,
+            eqm=loss_eqm,
+            contrastive=loss_cl,
+            margin=loss_margin,
+            pos_energy=pos_e_mean,
+            neg_energy=neg_e_mean,
+            neg_ranked_higher=neg_rank_rate,
+        )

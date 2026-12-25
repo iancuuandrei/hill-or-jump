@@ -32,6 +32,36 @@ from neural_metadynamics.native import verify_paths
 from neural_metadynamics.native.reference import mix_seed
 
 
+def _batch_project_physical(
+    scenes: list[Scene2D],
+    z_batch: Tensor,  # [B, K, 2]
+    indices: list[int],
+    *,
+    use_workspace_projection: bool,
+    residual_bound: float,
+    clearance_eps: float,
+) -> Tensor:
+    """Project selected rows onto each scene's oriented physical workspace (matches CoordinateAdapter)."""
+    if not use_workspace_projection:
+        return project_residual(z_batch[indices], bound=residual_bound)
+    k_pts = int(z_batch.shape[1])
+    device, dtype = z_batch.device, z_batch.dtype
+    y_np = z_batch[indices].detach().cpu().numpy().astype(np.float64)
+    c_start = np.array([-1.0, 0.0], dtype=np.float64)
+    c_goal = np.array([1.0, 0.0], dtype=np.float64)
+    alphas = np.linspace(1.0 / (k_pts + 1), k_pts / (k_pts + 1), k_pts, dtype=np.float64)
+    base_c = np.stack([-1.0 + 2.0 * alphas, np.zeros(k_pts, dtype=np.float64)], axis=-1)
+    out_np = np.empty_like(y_np)
+    for row, idx in enumerate(indices):
+        sc = scenes[idx]
+        c_path = residual_to_full_path(c_start, c_goal, y_np[row])
+        w_path = sc.from_canonical_points(c_path)
+        w_proj = sc.project_world_points(w_path[1:-1], margin=clearance_eps + 1e-4)
+        c_proj = sc.to_canonical_points(w_proj)
+        out_np[row] = c_proj - base_c
+    return torch.from_numpy(out_np).to(device=device, dtype=dtype)
+
+
 def _batch_verify_canonical(
     scenes: list[Scene2D],
     z_batch: Tensor,  # [B, K, 2]
@@ -97,8 +127,9 @@ def run_batched_solver(
     dev = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # Fast vectorized path for non-probing gradient/momentum arms on EnergyTransformer
+    # (now supports oriented workspace projection cleanly on GPU & CPU!)
     vectorized_arms = {"ems_gd", "ems_nag", "ems_ula", "ems_restarts", "event_triggered_heavy_ball"}
-    if isinstance(model, EnergyTransformer) and arm_c in vectorized_arms and not cfg.use_workspace_projection:
+    if isinstance(model, EnergyTransformer) and arm_c in vectorized_arms:
         results: list[SolverRunResult] = []
         for start in range(0, len(scenes), batch_size):
             chunk = scenes[start : start + batch_size]
@@ -208,7 +239,17 @@ def _run_vectorized_descent_chunk(
             block_v=tuple(v[idx_t] for v in full_ctx.block_v),
         )
         z_act = z[idx_t]
-        z_eval = project_residual(z_act + cfg.nag_momentum * mom[idx_t], bound=cfg.residual_bound) if arm == "ems_nag" else z_act
+        if arm == "ems_nag":
+            z_eval = _batch_project_physical(
+                scenes,
+                z + cfg.nag_momentum * mom,
+                active,
+                use_workspace_projection=cfg.use_workspace_projection,
+                residual_bound=cfg.residual_bound,
+                clearance_eps=cfg.clearance_eps,
+            )
+        else:
+            z_eval = z_act
         z_req = z_eval.detach().requires_grad_(True)
         e_act = model.energy_from_context(sub_ctx, z_req.unsqueeze(1))[:, 0]
         g_act = torch.autograd.grad(e_act.sum(), z_req)[0].detach()
@@ -277,6 +318,25 @@ def _run_vectorized_descent_chunk(
             hist_ring[i].append(z[i : i + 1].detach().clone())
             if len(hist_ring[i]) > cfg.stagnation_window + 2:
                 hist_ring[i].pop(0)
+
+        # Batch-project all updated active states onto exact oriented workspace bounds!
+        z_proj = _batch_project_physical(
+            scenes,
+            z,
+            active,
+            use_workspace_projection=cfg.use_workspace_projection,
+            residual_bound=cfg.residual_bound,
+            clearance_eps=cfg.clearance_eps,
+        )
+        for row, i in enumerate(active):
+            if arm == "ems_nag" and not (
+                restarts_used[i] > 0 and steps_since_int[i] == 1
+            ):
+                # Keep Nesterov velocity consistent with post-projection displacement
+                prev_z = hist_ring[i][-2] if len(hist_ring[i]) >= 2 else torch.zeros_like(z_proj[row : row + 1])
+                mom[i : i + 1] = z_proj[row : row + 1] - prev_z
+            z[i : i + 1] = z_proj[row : row + 1]
+            hist_ring[i][-1] = z_proj[row : row + 1].detach().clone()
 
         # Single batched C++20 verification call for all active scenes!
         st_v, mc_v = _batch_verify_canonical(scenes, z, active, cfg.clearance_eps)

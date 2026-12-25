@@ -11,7 +11,6 @@ import torch
 from neural_metadynamics.envs import (
     make_geometric_twins_fixture,
     make_nested_s_corridor,
-    make_u_trap_rotated,
 )
 from neural_metadynamics.eval import run_crucial_cloning_trial
 from neural_metadynamics.eval.diagnostics import HaarOrthogonalEnergyWrapper
@@ -89,41 +88,32 @@ def test_all_nine_solver_arms_respect_budget() -> None:
 def test_crucial_cloning_trial_runs_cleanly() -> None:
     energy = AnalyticControlEnergy(compact_support_radius=0.18, robot_radius=0.025).eval()
 
-    # 1. Non-vacuous crossing check on u_trap_rotated (origin must converge AND cross cleanly!)
-    utrap_scene = make_u_trap_rotated(np.random.default_rng(5), 5, 5, "test", ood=False)
+    # 1. Non-vacuous intervention-crossing & return-eligible check on nested_s_corridor[4]
+    #    (under pure coordinate-free Lanczos+random probing, q_before vs q_after at intervention!)
+    nested_cross = make_nested_s_corridor(np.random.default_rng(4), 4, 4, "test", ood=False)
     trial_cross = run_crucial_cloning_trial(
-        utrap_scene, energy, k_waypoints=8, total_work=400.0, min_remaining_work=48.0,
-        max_prefix_steps=80, max_post_steps=40, quench_evals=512, seed=5,
+        nested_cross, energy, k_waypoints=8, total_work=400.0, min_remaining_work=48.0,
+        post_work_horizon=48.0, max_prefix_steps=80, max_post_steps=40, quench_evals=512, seed=5,
     )
     assert trial_cross.origin_converged is True
     assert trial_cross.reached_crossing is True
+    assert trial_cross.return_eligible is True
     assert trial_cross.crossing_step is not None
     assert set(trial_cross.branches.keys()) == {
         "erase", "keep", "constant", "sham", "sham_local", "tabu", "adaptive", "fisher_adaptive"
     }
 
-    # 2. Nested S-corridor origin convergence & A/A clone determinism gate (G1)
-    scene = make_nested_s_corridor(np.random.default_rng(12), 0, 0, "test", ood=False)
-    trial = run_crucial_cloning_trial(
-        scene, energy, k_waypoints=8, total_work=300.0, min_remaining_work=32.0,
-        max_prefix_steps=60, max_post_steps=40, quench_evals=512, seed=5,
-    )
-    assert trial.scene_id == 0
-    assert trial.origin_converged is True
-    if trial.reached_crossing:
-        assert set(trial.branches.keys()) == {
-            "erase", "keep", "constant", "sham", "sham_local", "tabu", "adaptive", "fisher_adaptive"
-        }
+    # 2. A/A clone determinism gate (G1): identical seed produces bit-identical crossing & all 8 branches
     trial_aa = run_crucial_cloning_trial(
-        scene, energy, k_waypoints=8, total_work=300.0, min_remaining_work=32.0,
-        max_prefix_steps=60, max_post_steps=40, quench_evals=512, seed=5,
+        nested_cross, energy, k_waypoints=8, total_work=400.0, min_remaining_work=48.0,
+        post_work_horizon=48.0, max_prefix_steps=80, max_post_steps=40, quench_evals=512, seed=5,
     )
-    assert trial_aa.reached_crossing == trial.reached_crossing
-    assert trial_aa.return_eligible == trial.return_eligible
-    assert trial_aa.crossing_step == trial.crossing_step
-    assert trial_aa.prefix_state_sha256 == trial.prefix_state_sha256
-    for key in trial.branches:
-        assert trial_aa.branches[key] == trial.branches[key]
+    assert trial_aa.reached_crossing == trial_cross.reached_crossing
+    assert trial_aa.return_eligible == trial_cross.return_eligible
+    assert trial_aa.crossing_step == trial_cross.crossing_step
+    assert trial_aa.prefix_state_sha256 == trial_cross.prefix_state_sha256
+    for key in trial_cross.branches:
+        assert trial_aa.branches[key] == trial_cross.branches[key]
 
 
 def test_pipeline_root_clustering_aggregates_twins() -> None:
@@ -143,6 +133,21 @@ def test_pipeline_root_clustering_aggregates_twins() -> None:
     deltas, strata = _cluster_paired_deltas_by_root(scenes, [col])
     assert deltas.shape == (6, 1)
     assert strata.tolist() == [0, 2, 4, 6]
+
+
+def test_haar_wrapper_forwards_canonical_robot_radius() -> None:
+    twin_a, _ = make_geometric_twins_fixture()
+    base = AnalyticControlEnergy(compact_support_radius=0.18, robot_radius=0.025).eval()
+    wrapped = HaarOrthogonalEnergyWrapper(base, dim=16, seed=77).eval()
+    obs = torch.tensor(twin_a.to_canonical_obstacles(), dtype=torch.float32).unsqueeze(0)
+    mask = torch.ones((1, twin_a.obstacles.shape[0]), dtype=torch.bool)
+    z = torch.randn((1, 8, 2), dtype=torch.float32) * 0.2
+    y = wrapped.to_optimizer_coords(z)
+    _, _, sc = twin_a.canonical_frame()
+    canon_r = twin_a.robot_radius * sc
+    e_base = base(obs, mask, z, canonical_robot_radius=canon_r)
+    e_wrap = wrapped(obs, mask, y, canonical_robot_radius=canon_r)
+    assert torch.allclose(e_base, e_wrap, atol=1e-5)
 
 
 def test_haar_orthogonal_wrapper_and_gp_rule() -> None:

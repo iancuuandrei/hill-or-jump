@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -323,3 +324,145 @@ def test_round3_barrier_net_all_heads_receive_gradients() -> None:
     res = train_barrier_geometry_net(samples, num_radii=4, hidden=32, rank=2, epochs=15, seed=2026)
     delta_basis = float((res.model.basis_head.weight.detach() - init_basis_w).abs().max().item())
     assert delta_basis > 1e-4, "basis_head must receive nonzero task gradients!"
+    assert res.val_num_samples >= 1 and res.val_dir_accuracy is not None
+
+
+def test_round5_null_intervention_zero_false_crossings() -> None:
+    """Opus P0 #3: Zero-jump, zero-amplitude intervention must report 0% false basin crossings."""
+    from neural_metadynamics.envs import make_nested_s_corridor, make_u_trap_rotated
+    from neural_metadynamics.eval.crucial_cloning import run_null_intervention_cloning_check
+
+    energy = AnalyticControlEnergy(compact_support_radius=0.18, robot_radius=0.025).eval()
+    scenes = [
+        make_u_trap_rotated(np.random.default_rng(i), i, i, "test", ood=True) for i in range(3)
+    ] + [
+        make_nested_s_corridor(np.random.default_rng(10 + i), 10 + i, 10 + i, "test", ood=True) for i in range(3)
+    ]
+    rep = run_null_intervention_cloning_check(scenes, energy, k_waypoints=8, quench_evals=384, seed=42)
+    assert rep["false_crossings"] == 0
+    assert rep["passed"] is True
+
+
+def test_round5_random_init_energy_null_control() -> None:
+    """Opus P0 #1: Coordinate-free Probe-and-Jump must NOT solve scenes on an untrained EnergyTransformer."""
+    from neural_metadynamics.data.generate import generate_scene_panel
+    from neural_metadynamics.eval.diagnostics import run_random_init_control
+
+    scenes = generate_scene_panel(("u_trap_rotated", "nested_s_corridor", "geometric_twins"), 2, split="test", seed=77, ood=True)
+    rep = run_random_init_control(
+        {"width": 32, "layers": 2, "heads": 4, "ff_mult": 2.0, "attention_mode": "local_bump", "support_radius": 0.18, "robot_radius": 0.025},
+        scenes[:6],
+        k_waypoints=8,
+        max_work=96.0,
+        cfg=SolverConfig(),
+        seed=99,
+    )
+    assert rep.passes_null_control is True
+
+
+def test_round5_exact_rng_training_resume_and_config_guard(tmp_path: Path) -> None:
+    """Astra P0 #4/#5 & Opus P1 #12/#13: Interrupted + resumed training matches uninterrupted weights exactly."""
+    from neural_metadynamics.losses.eqm_loss import EqMLossConfig
+    from neural_metadynamics.model.energy_transformer import EnergyTransformer
+    from neural_metadynamics.training.energy import TrainEnergyConfig, train_energy_transformer
+
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    scenes = generate_scene_panel(("narrow_passage",), 4, split="train", seed=17, ood=False)
+    ds = build_eqm_dataset(scenes, k_waypoints=8, max_experts=1, num_negatives=2, seed=17)
+
+    torch.manual_seed(7)
+    m_full = EnergyTransformer(width=24, layers=2, heads=4, ff_mult=2.0, attention_mode="local_bump")
+    init_sd = {k: v.detach().clone() for k, v in m_full.state_dict().items()}
+    cfg_full = TrainEnergyConfig(
+        steps=8, batch_size=4, microbatch_size=4, warmup_fraction=0.0, min_lr_ratio=1.0,
+        val_interval=4, checkpoint_interval=4, seed=7, use_cuda_graphs=(dev.type == "cuda"),
+        config_sha256="sha_a", loss_cfg=EqMLossConfig(),
+    )
+    res_full = train_energy_transformer(m_full, ds, ds, cfg=cfg_full, device=dev, checkpoint_dir=tmp_path / "full", resume=False)
+
+    # Interrupted at step 4, then resumed to step 8 with exact RNG & optimizer state restore!
+    ckpt_dir = tmp_path / "resumed"
+    m_p1 = EnergyTransformer(width=24, layers=2, heads=4, ff_mult=2.0, attention_mode="local_bump")
+    m_p1.load_state_dict(init_sd)
+    cfg_p1 = TrainEnergyConfig(
+        steps=4, batch_size=4, microbatch_size=4, warmup_fraction=0.0, min_lr_ratio=1.0,
+        val_interval=4, checkpoint_interval=4, seed=7, use_cuda_graphs=(dev.type == "cuda"),
+        config_sha256="sha_a", loss_cfg=EqMLossConfig(),
+    )
+    train_energy_transformer(m_p1, ds, ds, cfg=cfg_p1, device=dev, checkpoint_dir=ckpt_dir, resume=False)
+
+    m_p2 = EnergyTransformer(width=24, layers=2, heads=4, ff_mult=2.0, attention_mode="local_bump")
+    res_p2 = train_energy_transformer(m_p2, ds, ds, cfg=cfg_full, device=dev, checkpoint_dir=ckpt_dir, resume=True)
+    max_diff = max(
+        float((res_full.model.state_dict()[k].cpu() - res_p2.model.state_dict()[k].cpu()).abs().max().item())
+        for k in res_full.model.state_dict()
+    )
+    assert max_diff <= 1e-6, f"Interrupted/resumed training diverged by {max_diff}!"
+    max_ema_diff = max(
+        float((res_full.ema_model.state_dict()[k].cpu() - res_p2.ema_model.state_dict()[k].cpu()).abs().max().item())
+        for k in res_full.ema_model.state_dict()
+    )
+    assert max_ema_diff <= 1e-6, f"Interrupted/resumed EMA diverged by {max_ema_diff}!"
+
+    # Verify config mismatch guard raises ValueError!
+    m_bad = EnergyTransformer(width=24, layers=2, heads=4, ff_mult=2.0, attention_mode="local_bump")
+    with pytest.raises(ValueError, match="config_sha256 mismatch"):
+        train_energy_transformer(
+            m_bad, ds, ds,
+            cfg=TrainEnergyConfig(steps=8, batch_size=4, microbatch_size=4, seed=7, config_sha256="sha_WRONG"),
+            device=dev, checkpoint_dir=ckpt_dir, resume=True,
+        )
+
+    # Verify already-completed resume preserves checkpoint_sha256, steps_per_sec, and best_val_metrics!
+    m_done = EnergyTransformer(width=24, layers=2, heads=4, ff_mult=2.0, attention_mode="local_bump")
+    res_done = train_energy_transformer(m_done, ds, ds, cfg=cfg_full, device=dev, checkpoint_dir=tmp_path / "full", resume=True)
+    assert res_done.checkpoint_sha256 is not None
+    assert res_done.steps_per_sec > 0.0
+    assert res_done.best_val_metrics is not None
+    for k, v in res_full.ema_model.state_dict().items():
+        assert torch.allclose(v.cpu(), res_done.ema_model.state_dict()[k].cpu(), atol=0.0)
+
+
+def test_round5_verdict_guard_and_round_robin_interleaving() -> None:
+    """Opus P0 #4 & Astra P0 #6/P1: Failed viability/G2/1-seed never passes; round-robin never starves families."""
+    from neural_metadynamics.data.generate import generate_scene_panel
+    from neural_metadynamics.pipeline import _build_claim_audit_verdict, _interleaved_root_scenes
+
+    # 1. Round-robin interleaving puts all 3 distinct families in the first 3 roots
+    panel = generate_scene_panel(("u_trap_rotated", "nested_s_corridor", "geometric_twins"), 3, split="test", seed=11, ood=True)
+    ordered = _interleaved_root_scenes(panel)
+    seen_fams: list[str] = []
+    for sc in ordered:
+        if sc.family not in seen_fams:
+            seen_fams.append(sc.family)
+        if len(seen_fams) == 3:
+            break
+    # First 4 items (allowing 2 twin members for 1 twin root) MUST already cover all 3 families!
+    first4_fams = {sc.family for sc in ordered[:4]}
+    assert len(first4_fams) == 3
+
+    # 2. Verdict engine must NEVER mark H1 or H2 supported when viability/G2/seed-count fail!
+    fake_pos = {"name": "H1_keep_vs_erase", "mean_delta": 0.25, "ci_low": 0.15, "ci_high": 0.35, "ci_low_holm": 0.12, "ci_high_holm": 0.38, "p_holm": 0.001, "p_exact_sign": 0.001, "n_groups": 30}
+    verdict = _build_claim_audit_verdict(
+        confirmatory=True,
+        n_energy_seeds=1,  # violates >= 3 seeds!
+        g2_all_passed=False,  # violates Gate G2!
+        g3_passed=True,
+        g4_val_gap=0.2,
+        rand_init_passed=True,
+        contrasts_primary={"analytic": [], "learned_eqm": []},
+        contrasts_secondary={"analytic": [], "learned_eqm": []},
+        contrasts_by_seed_primary={},
+        cloning_by_energy={
+            "learned_eqm": {
+                "viability_gate": {"passed": False},
+                "return_eligible_trials": 0,
+                "contrasts_return_eligible_primary": [fake_pos],
+                "contrasts_return_eligible_secondary": [],
+            }
+        },
+        cloning_by_seed={},
+        haar_audit={},
+    )
+    assert verdict["cloning_hypotheses"]["learned_eqm"]["H1_keep_vs_erase"]["supported"] is False
+    assert verdict["H2_nonlocal_probing"]["learned_eqm"]["supported"] is False

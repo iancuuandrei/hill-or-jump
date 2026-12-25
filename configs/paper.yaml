@@ -104,7 +104,7 @@ benchmark:
   search_seeds: [101]
   repeated_search_seeds: [101, 103, 107, 109]
   repeated_search_subset_per_family: 128
-  lanczos_steps: 0
+  lanczos_steps: 6
   probe_radii: [0.14, 0.34, 0.65, 1.05]
   probe_directions: 4
   both_signs: true

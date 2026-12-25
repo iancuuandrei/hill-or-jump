@@ -68,7 +68,10 @@ class InstrumentedEnergyOracle:
             return self.model.energy_from_context(ctx, z.unsqueeze(0))[0]
         obs = self._expand_obs(bsz, z.device)
         mask = self._expand_mask(bsz, z.device)
-        if isinstance(self.model, AnalyticControlEnergy) and self.canonical_robot_radius is not None:
+        if self.canonical_robot_radius is not None and (
+            isinstance(self.model, AnalyticControlEnergy)
+            or isinstance(getattr(self.model, "base_model", None), AnalyticControlEnergy)
+        ):
             return cast(
                 Tensor,
                 self.model(obs, mask, z, canonical_robot_radius=self.canonical_robot_radius),

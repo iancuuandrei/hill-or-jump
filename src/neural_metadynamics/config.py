@@ -28,6 +28,7 @@ class ExperimentConfig:
     clearance_eps: float
     train_roots: int
     validation_roots: int
+    qualification_roots_per_family: int
     test_roots_per_family: int
     demonstrations_per_root: int
     # Energy model
@@ -40,6 +41,7 @@ class ExperimentConfig:
     energy_batch_size: int
     energy_microbatch_size: int
     energy_updates: int
+    energy_checkpoint_every: int
     energy_lr: float
     energy_ema: float
     energy_negatives: int
@@ -50,11 +52,21 @@ class ExperimentConfig:
     lanczos_steps: int
     probe_radii: tuple[float, ...]
     memory_capacity: int
+    stagnation_window: int
+    stagnation_energy_rel: float
+    stagnation_grad_rms: float
     budgets: tuple[str, ...]
     wall_budget_ms: float | None
+    wall_reference_gd_steps: int
+    wall_calibration_roots: int
+    orthogonal_draws: int
+    quench_max_calls: int
+    perturbation_requenches: int
+    minimum_recoveries: int
     cloning_screening_roots: int
     cloning_target_forks: int
     cloning_families: tuple[str, ...]
+    cloning_min_remaining_work: float
     cloning_post_work: float
     # Evolution & stats
     evo_population: int
@@ -77,6 +89,7 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
     sc = raw.get("scene", {})
     en = raw.get("energy", {})
     bm = raw.get("benchmark", {})
+    au = raw.get("audit", {})
     cl = raw.get("cloning", {})
     ev = raw.get("evolution", {})
     st = raw.get("statistics", {})
@@ -92,9 +105,12 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
             "ems_restarts",
             "event_triggered_heavy_ball",
             "probe_and_jump",
+            "learned_probe_and_jump",
             "isotropic_metadynamics",
             "explicit_tabu",
             "heuristic_anisotropic",
+            "adaptive_nmd",
+            "fisher_adaptive_nmd",
             "neural_metadynamics",
         ],
     )
@@ -102,15 +118,22 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
 
     bs = int(en.get("batch_size", 32))
     mbs = int(en.get("microbatch_size", min(32, bs)))
+    updates = int(en.get("updates", 600))
+    ckpt_every = int(en.get("checkpoint_every", max(25, min(1000, updates // 4 or 1))))
 
     raw_clone_fams = cl.get("families", ["u_trap", "nested", "twins"])
     cloning_fams = tuple(canonical_family_name(f) for f in raw_clone_fams)
     raw_budgets = tuple(str(b) for b in bm.get("budgets", ["oracle"]))
     raw_wall_ms = bm.get("wall_ms")
     wall_budget_ms = float(raw_wall_ms) if raw_wall_ms is not None else None
+    post_work = float(cl.get("return_horizon_calls", cl.get("post_crossing_calls", 96)))
+    min_rem_work = float(cl.get("minimum_remaining_calls", post_work))
+
+    preset = str(raw.get("preset", path.stem))
+    default_qual_roots = 3 if preset == "smoke" else (12 if preset == "dev" else 512)
 
     return ExperimentConfig(
-        preset=str(raw.get("preset", path.stem)),
+        preset=preset,
         seed=int(raw.get("seed", 1702)),
         device=str(raw.get("device", "cuda")),
         config_sha256=digest,
@@ -121,6 +144,7 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
         clearance_eps=float(sc.get("clearance_epsilon", 1e-5)),
         train_roots=int(sc.get("train_roots", 256)),
         validation_roots=int(sc.get("validation_roots", 64)),
+        qualification_roots_per_family=int(sc.get("qualification_roots_per_family", default_qual_roots)),
         test_roots_per_family=int(sc.get("test_roots_per_family", sc.get("roots_per_family", 12))),
         demonstrations_per_root=int(sc.get("demonstrations_per_root", 2)),
         energy_width=int(en.get("width", 64)),
@@ -131,22 +155,33 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
         energy_support_radius=float(sc.get("sensor_radius", 0.18)),
         energy_batch_size=bs,
         energy_microbatch_size=mbs,
-        energy_updates=int(en.get("updates", 600)),
+        energy_updates=updates,
+        energy_checkpoint_every=ckpt_every,
         energy_lr=float(en.get("lr", 2e-4)),
         energy_ema=float(en.get("ema", 0.999)),
         energy_negatives=int(en.get("negatives", 4)),
         energy_seeds=tuple(int(s) for s in en.get("seeds", [11])),
         methods=methods,
         oracle_work_budget=float(bm.get("oracle_calls", 256)),
-        lanczos_steps=int(bm.get("lanczos_steps", 4)),
-        probe_radii=tuple(float(r) for r in bm.get("probe_radii", [0.04, 0.10, 0.22, 0.44])),
+        lanczos_steps=int(bm.get("lanczos_steps", 6)),
+        probe_radii=tuple(float(r) for r in bm.get("probe_radii", [0.14, 0.34, 0.65, 1.05])),
         memory_capacity=int(bm.get("memory_capacity", 8)),
+        stagnation_window=int(bm.get("stagnation_window", 4)),
+        stagnation_energy_rel=float(bm.get("stagnation_energy", 2e-3)),
+        stagnation_grad_rms=float(bm.get("stagnation_grad_rms", 0.12)),
         budgets=raw_budgets,
         wall_budget_ms=wall_budget_ms,
+        wall_reference_gd_steps=int(bm.get("wall_reference_gd_steps", 64)),
+        wall_calibration_roots=int(bm.get("wall_calibration_roots", 24)),
+        orthogonal_draws=int(au.get("orthogonal_draws", 1)),
+        quench_max_calls=int(au.get("quench_max_calls", 384)),
+        perturbation_requenches=int(au.get("perturbation_requenches", 0)),
+        minimum_recoveries=int(au.get("minimum_recoveries", 30)),
         cloning_screening_roots=int(cl.get("screening_roots", 48)),
         cloning_target_forks=int(cl.get("target_forks", 16)),
         cloning_families=cloning_fams,
-        cloning_post_work=float(cl.get("return_horizon_calls", cl.get("post_crossing_calls", 96))),
+        cloning_min_remaining_work=min_rem_work,
+        cloning_post_work=post_work,
         evo_population=int(ev.get("population", 8)),
         evo_generations=int(ev.get("generations", 6)),
         bootstrap_replicates=int(st.get("bootstrap_replicates", 1000)),

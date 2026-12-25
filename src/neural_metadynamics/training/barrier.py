@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import torch
@@ -56,6 +56,19 @@ class TrainBarrierResult:
     final_loss: float
     dir_accuracy: float
     checkpoint_sha256: str | None = None
+    rad_accuracy: float = 0.0
+    write_accuracy: float = 0.0
+    success_brier: float = 0.0
+    width_mae: float = 0.0
+    amp_mae: float = 0.0
+    val_num_samples: int = 0
+    val_dir_accuracy: float | None = None
+    val_rad_accuracy: float | None = None
+    val_write_accuracy: float | None = None
+    val_success_brier: float | None = None
+    val_width_mae: float | None = None
+    val_amp_mae: float | None = None
+    loss_curve: list[float] = field(default_factory=list)
 
 
 def _short_rollout_eval(
@@ -263,8 +276,10 @@ def train_barrier_geometry_net(
     seed: int = 2026,
     device: torch.device | None = None,
     checkpoint_path: Path | None = None,
+    config_sha256: str | None = None,
+    source: str = "learned_eqm",
 ) -> TrainBarrierResult:
-    """Train BarrierGeometryNet on counterfactual rollout labels (direction, radius, write gate, geometry)."""
+    """Train BarrierGeometryNet with deterministic 80/20 held-out validation split when n >= 5."""
     if not samples:
         raise ValueError("Cannot train BarrierGeometryNet on 0 counterfactual samples.")
     dev = device or torch.device("cpu")
@@ -272,30 +287,42 @@ def train_barrier_geometry_net(
     net = BarrierGeometryNet(num_radii=num_radii, hidden=hidden, rank=rank).to(dev).float()
     opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=1e-3)
 
-    # Pad candidate dimension M_dir across samples cleanly
     max_m = max(int(s.radial_features.shape[0]) for s in samples)
-    n_s = len(samples)
-    rf = torch.zeros((n_s, max_m, num_radii, 4), device=dev, dtype=torch.float32)
-    cs = torch.zeros((n_s, max_m, 6), device=dev, dtype=torch.float32)
-    cm = torch.zeros((n_s, max_m), device=dev, dtype=torch.bool)
-    gc = torch.stack([s.global_context for s in samples], dim=0).to(dev)
-    y_dir = torch.tensor([s.best_dir_idx for s in samples], device=dev, dtype=torch.long)
-    y_rad = torch.tensor([s.best_rad_idx for s in samples], device=dev, dtype=torch.long)
-    y_wb = torch.tensor([s.write_benefit for s in samples], device=dev, dtype=torch.float32)
-    y_sol = torch.tensor([s.target_solved for s in samples], device=dev, dtype=torch.float32)
-    y_ret = torch.tensor([s.target_return_risk for s in samples], device=dev, dtype=torch.float32)
-    y_wid = torch.tensor([s.target_width for s in samples], device=dev, dtype=torch.float32)
-    y_amp = torch.tensor([s.target_amp for s in samples], device=dev, dtype=torch.float32)
-    y_jf = torch.tensor([s.target_jump_frac for s in samples], device=dev, dtype=torch.float32)
+    n_all = len(samples)
+    rf_all = torch.zeros((n_all, max_m, num_radii, 4), device=dev, dtype=torch.float32)
+    cs_all = torch.zeros((n_all, max_m, 6), device=dev, dtype=torch.float32)
+    cm_all = torch.zeros((n_all, max_m), device=dev, dtype=torch.bool)
+    gc_all = torch.stack([s.global_context for s in samples], dim=0).to(dev)
+    yd_all = torch.tensor([s.best_dir_idx for s in samples], device=dev, dtype=torch.long)
+    yr_all = torch.tensor([s.best_rad_idx for s in samples], device=dev, dtype=torch.long)
+    yw_all = torch.tensor([s.write_benefit for s in samples], device=dev, dtype=torch.float32)
+    ys_all = torch.tensor([s.target_solved for s in samples], device=dev, dtype=torch.float32)
+    yret_all = torch.tensor([s.target_return_risk for s in samples], device=dev, dtype=torch.float32)
+    ywid_all = torch.tensor([s.target_width for s in samples], device=dev, dtype=torch.float32)
+    yamp_all = torch.tensor([s.target_amp for s in samples], device=dev, dtype=torch.float32)
+    yjf_all = torch.tensor([s.target_jump_frac for s in samples], device=dev, dtype=torch.float32)
 
     for i, s in enumerate(samples):
         m = int(s.radial_features.shape[0])
         r = min(num_radii, int(s.radial_features.shape[1]))
-        rf[i, :m, :r] = s.radial_features[:, :r].to(dev)
-        cs[i, :m] = s.candidate_scalars.to(dev)
-        cm[i, :m] = s.candidate_mask.to(dev)
+        rf_all[i, :m, :r] = s.radial_features[:, :r].to(dev)
+        cs_all[i, :m] = s.candidate_scalars.to(dev)
+        cm_all[i, :m] = s.candidate_mask.to(dev)
+
+    # Deterministic 80/20 train/val holdout split (fixes Opus P1 #15 in-sample calibration!)
+    perm = torch.randperm(n_all, generator=torch.Generator().manual_seed(seed + 19)).tolist()
+    val_n = max(1, n_all // 5) if n_all >= 5 else 0
+    val_idx = perm[:val_n]
+    tr_idx = perm[val_n:]
+    tr_t = torch.tensor(tr_idx, device=dev, dtype=torch.long)
+
+    rf, cs, cm, gc = rf_all[tr_t], cs_all[tr_t], cm_all[tr_t], gc_all[tr_t]
+    y_dir, y_rad, y_wb, y_sol = yd_all[tr_t], yr_all[tr_t], yw_all[tr_t], ys_all[tr_t]
+    y_ret, y_wid, y_amp, y_jf = yret_all[tr_t], ywid_all[tr_t], yamp_all[tr_t], yjf_all[tr_t]
+    n_s = len(tr_idx)
 
     final_loss = 0.0
+    loss_curve: list[float] = []
     for _ in range(epochs):
         net.train()
         opt.zero_grad(set_to_none=True)
@@ -306,8 +333,7 @@ def train_barrier_geometry_net(
         l_write = F.binary_cross_entropy_with_logits(pred.write_logit, y_wb)
         l_sol = F.binary_cross_entropy_with_logits(pred.success_logit, y_sol)
         l_ret = F.binary_cross_entropy_with_logits(pred.return_risk_logit, y_ret)
-        # Supervise ALL deployed heads (incl. basis_weights [B, M, rank], all rank widths, and lifetime!)
-        target_basis = F.one_hot(y_dir, num_classes=max_m).float()  # [B, M]
+        target_basis = F.one_hot(y_dir, num_classes=max_m).float()
         l_basis = (pred.basis_weights[:, :, 0] - target_basis).square().mean()
         if pred.basis_weights.shape[2] > 1:
             l_basis = l_basis + 0.25 * (pred.basis_weights[:, :, 1:].square().mean())
@@ -328,11 +354,33 @@ def train_barrier_geometry_net(
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step()
         final_loss = float(loss.detach().item())
+        loss_curve.append(final_loss)
+
+    def _eval_split(idxs: list[int]) -> tuple[float, float, float, float, float, float]:
+        it = torch.tensor(idxs, device=dev, dtype=torch.long)
+        with torch.no_grad():
+            pr = net(rf_all[it], cs_all[it], global_context=gc_all[it], cand_mask=cm_all[it])
+            d_acc = float((pr.direction_logits.argmax(dim=-1) == yd_all[it]).float().mean().item())
+            cr = pr.radius_logits[torch.arange(len(idxs), device=dev), yd_all[it]]
+            r_acc = float((cr.argmax(dim=-1) == yr_all[it]).float().mean().item())
+            w_acc = float(((torch.sigmoid(pr.write_logit) >= 0.5) == (yw_all[it] >= 0.5)).float().mean().item())
+            s_br = float((torch.sigmoid(pr.success_logit) - ys_all[it]).square().mean().item())
+            w_mae = float((pr.widths[:, 0] - ywid_all[it]).abs().mean().item())
+            a_mae = float((pr.amplitude - yamp_all[it]).abs().mean().item())
+        return d_acc, r_acc, w_acc, s_br, w_mae, a_mae
 
     net.eval()
-    with torch.no_grad():
-        pred = net(rf, cs, global_context=gc, cand_mask=cm)
-        acc = float((pred.direction_logits.argmax(dim=-1) == y_dir).float().mean().item())
+    acc, rad_acc, write_acc, succ_brier, wid_mae, amp_mae = _eval_split(tr_idx)
+    v_dir: float | None
+    v_rad: float | None
+    v_write: float | None
+    v_brier: float | None
+    v_wid: float | None
+    v_amp: float | None
+    if val_idx:
+        v_dir, v_rad, v_write, v_brier, v_wid, v_amp = _eval_split(val_idx)
+    else:
+        v_dir = v_rad = v_write = v_brier = v_wid = v_amp = None
 
     ckpt_sha: str | None = None
     if checkpoint_path is not None:
@@ -341,11 +389,27 @@ def train_barrier_geometry_net(
         torch.save(
             {
                 "state_dict": net.state_dict(),
+                "config_sha256": config_sha256,
+                "source": source,
                 "num_radii": num_radii,
                 "hidden": hidden,
                 "rank": rank,
-                "num_samples": n_s,
+                "num_samples": n_all,
+                "val_num_samples": len(val_idx),
+                "final_loss": final_loss,
                 "dir_accuracy": acc,
+                "rad_accuracy": rad_acc,
+                "write_accuracy": write_acc,
+                "success_brier": succ_brier,
+                "width_mae": wid_mae,
+                "amp_mae": amp_mae,
+                "val_dir_accuracy": v_dir,
+                "val_rad_accuracy": v_rad,
+                "val_write_accuracy": v_write,
+                "val_success_brier": v_brier,
+                "val_width_mae": v_wid,
+                "val_amp_mae": v_amp,
+                "loss_curve": loss_curve,
             },
             tmp,
         )
@@ -356,8 +420,21 @@ def train_barrier_geometry_net(
 
     return TrainBarrierResult(
         model=net,
-        num_samples=n_s,
+        num_samples=n_all,
         final_loss=final_loss,
         dir_accuracy=acc,
         checkpoint_sha256=ckpt_sha,
+        rad_accuracy=rad_acc,
+        write_accuracy=write_acc,
+        success_brier=succ_brier,
+        width_mae=wid_mae,
+        amp_mae=amp_mae,
+        val_num_samples=len(val_idx),
+        val_dir_accuracy=v_dir,
+        val_rad_accuracy=v_rad,
+        val_write_accuracy=v_write,
+        val_success_brier=v_brier,
+        val_width_mae=v_wid,
+        val_amp_mae=v_amp,
+        loss_curve=loss_curve,
     )

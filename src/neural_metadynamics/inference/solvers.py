@@ -32,7 +32,6 @@ from neural_metadynamics.inference.memory import (
 )
 from neural_metadynamics.inference.oracle import InstrumentedEnergyOracle
 from neural_metadynamics.inference.probing import (
-    project_norm_ball,
     project_residual,
     run_nonlocal_probes,
 )
@@ -108,12 +107,13 @@ class SolverConfig:
     intervention_cooldown: int = 8
     max_restarts: int = 8
     restart_stagnation_steps: int = 12
-    # Probing parameters (shared identically between probe_and_jump & all memory arms)
-    opening_probe: bool = True
-    lanczos_steps: int = 0
-    largest_modes: int = 1
-    smallest_modes: int = 1
-    random_directions: int = 0
+    # Coordinate-free probing parameters (identical across Q=I and Haar O(D); zero template library!)
+    opening_probe: bool = False
+    include_smooth_modes: bool = False
+    lanczos_steps: int = 6
+    largest_modes: int = 2
+    smallest_modes: int = 2
+    random_directions: int = 2
     probe_radii: tuple[float, ...] = (0.14, 0.34, 0.65, 1.05)
     scale_radii_by_sqrt_k: bool = True
     # Metadynamics & plasticity parameters (default: pure low_rank_ridge matching Theorem 1.4!)
@@ -199,19 +199,13 @@ class CoordinateAdapter:
             return m.to_optimizer_coords(z)  # type: ignore[no-any-return]
         return z
 
-    def project(self, y: Tensor) -> Tensor:
-        """Project optimizer coordinates: O(D)-equivariant ball for Haar, exact oriented workspace otherwise."""
-        if self.is_haar:
-            # O(D)-equivariant norm ball preserving orthogonal equivariance!
-            d_dim = int(y[0].numel())
-            ball_r = self.residual_bound * math.sqrt(float(d_dim))
-            return project_norm_ball(y, ball_r)
+    def _project_physical(self, z_phys: Tensor) -> Tensor:
+        """Exact oriented physical workspace projection (in canonical coordinates)."""
         if not self.use_workspace_projection:
-            return project_residual(y, bound=self.residual_bound)
-        # Exact oriented physical workspace projection (fixes C1 residual box clipping!)
-        bsz, k_pts, _ = y.shape
-        device, dtype = y.device, y.dtype
-        y_np = y.detach().cpu().numpy().astype(np.float64)
+            return project_residual(z_phys, bound=self.residual_bound)
+        bsz, k_pts, _ = z_phys.shape
+        device, dtype = z_phys.device, z_phys.dtype
+        y_np = z_phys.detach().cpu().numpy().astype(np.float64)
         c_start = np.array([-1.0, 0.0], dtype=np.float64)
         c_goal = np.array([1.0, 0.0], dtype=np.float64)
         out_np = np.empty_like(y_np)
@@ -224,6 +218,12 @@ class CoordinateAdapter:
             c_proj = self.scene.to_canonical_points(w_proj)
             out_np[b] = c_proj - base_c
         return torch.from_numpy(out_np).to(device=device, dtype=dtype)
+
+    def project(self, y: Tensor) -> Tensor:
+        """Project optimizer coordinates: exact O(D)-equivariant rotated-domain projection P_{QC}(y)=Q P_C(Q^T y)."""
+        if self.is_haar:
+            return self.to_optimizer(self._project_physical(self.to_physical(y)))
+        return self._project_physical(y)
 
     def clip_step(self, step_vec: Tensor, max_step_norm: float) -> Tensor:
         """Norm-based trust region (strictly O(D)-equivariant!)."""
@@ -605,7 +605,10 @@ def step_solver_once(
         "evolved_nmd",
     )
     trigger_probe = stagnated or (
-        cfg.opening_probe and is_probing_arm and state.step == 0 and state.interventions == 0
+        cfg.opening_probe
+        and is_probing_arm
+        and state.step == 0
+        and state.interventions == 0
     )
 
     # ---- Event-triggered interventions (COMPLETE transition -> verify & return, ZERO stale grad!) ----
@@ -688,9 +691,9 @@ def step_solver_once(
             "evolved_nmd",
         ):
             r_cnt_cfg = len(cfg.probe_radii)
-            # Zero-waste admission check: under Haar O(D), ensure at least 2 Lanczos + 2 random dirs
-            eff_lanczos = cfg.lanczos_steps if not adapter.is_haar else max(3, cfg.lanczos_steps)
-            eff_rand = cfg.random_directions if not adapter.is_haar else max(2, cfg.random_directions)
+            # Identical coordinate-free probing policy across Q=I and Haar Q in O(D)
+            eff_lanczos = cfg.lanczos_steps
+            eff_rand = cfg.random_directions
             need_hvp = eff_lanczos if (eff_lanczos > 0 and (cfg.largest_modes > 0 or cfg.smallest_modes > 0)) else 0
             need_eg = 1 if need_hvp > 0 else 0
             if oracle.budget.can_afford(
@@ -707,7 +710,7 @@ def step_solver_once(
                         base_radii=cfg.probe_radii,
                         residual_bound=cfg.residual_bound,
                         scale_radii_by_sqrt_k=cfg.scale_radii_by_sqrt_k,
-                        include_smooth_modes=not adapter.is_haar,
+                        include_smooth_modes=cfg.include_smooth_modes,
                         precomputed_eg=(e_t, g_e),
                         project_fn=adapter.project,
                         generator=gen,
@@ -787,13 +790,13 @@ def step_solver_once(
                                 l_mat = BarrierGeometryNet.build_precision_factor(
                                     probes.signed_directions.unsqueeze(0),
                                     pred.basis_weights,
-                                    pred.widths * (cfg.width_scale / 0.28),
+                                    pred.widths,
                                 )[0]
                                 dep_rec = state.mem_bank.deposit(
                                     state.z,
                                     l_mat,
-                                    float(pred.amplitude[0].item()) * cfg.amplitude_scale,
-                                    float(pred.lifetime[0].item()) * (cfg.lifetime_scale / 48.0),
+                                    float(pred.amplitude[0].item()),
+                                    float(pred.lifetime[0].item()),
                                     state.step,
                                     birth_energy=e_val,
                                     route_tangent=probes.signed_directions[best_d],

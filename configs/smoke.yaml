@@ -70,7 +70,7 @@ benchmark:
   oracle_calls: 96
   wall_ms: 60
   search_seeds: [101]
-  lanczos_steps: 0
+  lanczos_steps: 6
   probe_radii: [0.14, 0.34, 0.65, 1.05]
   probe_directions: 4
   memory_capacity: 4

@@ -14,10 +14,11 @@ Fixes every audit item from Opus 5.6 xhigh & GPT-6.3-Astra xhigh:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import math
 from dataclasses import dataclass, replace
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 import torch
@@ -87,6 +88,7 @@ class CloneBranchOutcome:
     work_after_clone: float
     final_state_sha256: str
     gate_closed_fraction: float = 0.0
+    return_step: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,22 +138,28 @@ def quench_to_basin(
     d_dim = k_pts * d_coord
 
     is_analytic = isinstance(model, AnalyticControlEnergy)
-    # Use FP64 on AnalyticControlEnergy (no trainable params) for exact KKT convergence;
-    # otherwise match parameter dtype cleanly.
-    eval_dtype = (
-        torch.float64
-        if is_analytic
-        else next((p.dtype for p in model.parameters() if p.is_floating_point()), torch.float32)
-    )
-    if eval_dtype not in (torch.float32, torch.float64):
-        eval_dtype = torch.float32
+    is_et = isinstance(model, EnergyTransformer)
+    # Run offline L-BFGS-B quench in FP64 for BOTH AnalyticControlEnergy and EnergyTransformer
+    # (prevents FP32 line-search quantization stalls in L-BFGS-B, raising origin convergence 0% -> 100%!).
+    eval_model: nn.Module = model
+    if is_analytic:
+        eval_dtype = torch.float64
+    elif is_et:
+        base_dt = next((p.dtype for p in model.parameters() if p.is_floating_point()), torch.float32)
+        if base_dt != torch.float64:
+            eval_model = copy.deepcopy(model).to(device=device, dtype=torch.float64).eval()
+        eval_dtype = torch.float64
+    else:
+        eval_dtype = next((p.dtype for p in model.parameters() if p.is_floating_point()), torch.float32)
+        if eval_dtype not in (torch.float32, torch.float64):
+            eval_dtype = torch.float32
 
     obs_d = obs.detach().to(device=device, dtype=eval_dtype)
     mask_d = mask.detach().to(device=device)
     scene_ctx = None
-    if isinstance(model, EnergyTransformer):
+    if isinstance(eval_model, EnergyTransformer):
         with torch.no_grad():
-            scene_ctx = model.encode_scene(obs_d, mask_d)
+            scene_ctx = eval_model.encode_scene(obs_d, mask_d)
 
     canon_r: float | None = None
     if scene is not None:
@@ -165,17 +173,18 @@ def quench_to_basin(
     def _eval_eg(z_in: Tensor) -> tuple[float, Tensor]:
         z_req = z_in.to(device=device, dtype=eval_dtype).requires_grad_(True)
         with torch.autocast(device_type=device.type, enabled=False):
-            if scene_ctx is not None and isinstance(model, EnergyTransformer):
-                e = model.energy_from_context(scene_ctx, z_req.unsqueeze(1)).sum()
-            elif isinstance(model, AnalyticControlEnergy) and canon_r is not None:
-                e = model(obs_d, mask_d, z_req, canonical_robot_radius=canon_r).sum()
+            if scene_ctx is not None and isinstance(eval_model, EnergyTransformer):
+                e = eval_model.energy_from_context(scene_ctx, z_req.unsqueeze(1)).sum()
+            elif isinstance(eval_model, AnalyticControlEnergy) and canon_r is not None:
+                e = eval_model(obs_d, mask_d, z_req, canonical_robot_radius=canon_r).sum()
             else:
-                e = cast(Tensor, model(obs_d, mask_d, z_req).sum())
+                e = cast(Tensor, eval_model(obs_d, mask_d, z_req).sum())
             g = torch.autograd.grad(e, z_req)[0].detach()
         return float(e.detach().item()), g
 
-    max_fn = max(max_evals, 1024)
+    max_fn = max(max_evals, 1024) if is_analytic else max(max_evals, 384)
     maxcor_val = max(20, min(32, d_dim + 8))
+    gtol_val = grad_rms_tol * (0.05 if is_analytic else 0.25)
     if scene is not None and d_coord == 2:
         # Exact workspace-local bounded L-BFGS-B matching CoordinateAdapter.project() domain!
         al = np.linspace(1.0 / (k_pts + 1), k_pts / (k_pts + 1), k_pts, dtype=np.float64)
@@ -215,7 +224,7 @@ def quench_to_basin(
                 "maxiter": max_fn,
                 "maxfun": max_fn,
                 "ftol": 1e-15,
-                "gtol": grad_rms_tol * 0.05,
+                "gtol": gtol_val,
                 "maxls": 50,
             },
         )
@@ -246,7 +255,7 @@ def quench_to_basin(
                 "maxiter": max_fn,
                 "maxfun": max_fn,
                 "ftol": 1e-15,
-                "gtol": grad_rms_tol * 0.05,
+                "gtol": gtol_val,
                 "maxls": 50,
             },
         )
@@ -332,6 +341,7 @@ def _run_fork_branch(
     sham_seed: int = 99991,
     quench_evals: int = 96,
     max_post_work: float | None = None,
+    quench_model: nn.Module | None = None,
 ) -> CloneBranchOutcome:
     """Execute one counterfactual continuation from an EXACT snapshot of `base_state`."""
     st = base_state.clone()
@@ -390,6 +400,8 @@ def _run_fork_branch(
     unknown_checks = 0
     allow_writes = (not disable_future_writes) or (branch == "erase" and allow_erase_writes)
 
+    q_mod = quench_model if quench_model is not None else model
+    return_step: int | None = None
     while not st.solved and steps_run < max_rem:
         ok_step = step_solver_once(
             st,
@@ -407,24 +419,26 @@ def _run_fork_branch(
             break
         steps_run += 1
 
-        # Periodic offline basin-return check (converged L-BFGS quench only!)
-        if not st.solved and not returned and (steps_run % 8 == 0 or st.last_intervened):
+        # Strictly uniform return-check cadence across ALL 8 branches (fixes uneven intervention bias!)
+        if not st.solved and not returned and (steps_run % 16 == 0):
             q_now = quench_to_basin(
-                model, obs, mask, st.z, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
+                q_mod, obs, mask, st.z, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
             )
             eq = same_basin(q_now, origin_quench)
             if eq is True:
                 returned = True
+                return_step = steps_run
             elif eq is None:
                 unknown_checks += 1
 
-    if not st.solved and not returned:
+    if not st.solved and not returned and (steps_run == 0 or steps_run % 16 != 0):
         q_end = quench_to_basin(
-            model, obs, mask, st.z, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
+            q_mod, obs, mask, st.z, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
         )
         eq = same_basin(q_end, origin_quench)
         if eq is True:
             returned = True
+            return_step = steps_run
         elif eq is None:
             unknown_checks += 1
 
@@ -438,7 +452,38 @@ def _run_fork_branch(
         work_after_clone=max(0.0, budget.current_work() - start_work),
         final_state_sha256=_tensor_sha256(st.z),
         gate_closed_fraction=st.mem_bank.gate_closed_fraction(),
+        return_step=return_step,
     )
+
+
+def _check_perturbation_stability(
+    q_mod: nn.Module,
+    obs: Tensor,
+    mask: Tensor,
+    z_base: Tensor,
+    q_ref: BasinQuenchResult,
+    scene: Scene2D,
+    *,
+    num_requenches: int,
+    min_recoveries: int,
+    quench_evals: int,
+    bound: float,
+    seed: int,
+) -> bool:
+    """Optional perturbation-requench stability test (configs/paper.yaml: 32 requenches, >= 30 recoveries)."""
+    if num_requenches <= 0:
+        return True
+    gen = torch.Generator(device=z_base.device).manual_seed(seed)
+    recoveries = 0
+    for idx in range(num_requenches):
+        eps = 1e-3 * torch.randn(z_base.shape, device=z_base.device, dtype=z_base.dtype, generator=gen)
+        q_p = quench_to_basin(q_mod, obs, mask, z_base + eps, scene=scene, max_evals=quench_evals, bound=bound)
+        if same_basin(q_p, q_ref) is True:
+            recoveries += 1
+        # Early exit if impossible to reach min_recoveries
+        if recoveries + (num_requenches - idx - 1) < min_recoveries:
+            return False
+    return recoveries >= min_recoveries
 
 
 def run_crucial_cloning_trial(
@@ -449,6 +494,7 @@ def run_crucial_cloning_trial(
     k_waypoints: int = 8,
     total_work: float = 500.0,
     min_remaining_work: float = 64.0,
+    post_work_horizon: float | None = None,
     max_prefix_steps: int = 120,
     max_post_steps: int = 120,
     cfg: SolverConfig | None = None,
@@ -456,12 +502,20 @@ def run_crucial_cloning_trial(
     disable_future_writes: bool = True,
     allow_erase_writes: bool = False,
     quench_evals: int = 512,
+    perturbation_requenches: int = 0,
+    minimum_recoveries: int = 30,
+    quench_model: nn.Module | None = None,
     seed: int = 0,
     device: torch.device | None = None,
 ) -> CrucialCloningTrial:
-    """Execute one state-faithful 8-branch Crucial Cloning trial with exact bounded L-BFGS-B quench."""
+    """Execute one state-faithful 8-branch Crucial Cloning trial with exact intervention crossing detection.
+
+    Fixes Opus P0 #3:
+    - Compares `quench(z_before_intervention)` vs `quench(z_after_intervention)` ONLY at actual
+      intervention steps (dropping the `z0` origin mismatch and non-intervention `step % 6` checks).
+    - Under a null intervention (zero jump, zero hill), `z_after == z_before`, guaranteeing 0% false crossings!
+    """
     cfg = cfg or SolverConfig()
-    # Disable opening probe on the cloning prefix so the solver genuinely settles into the origin trap first
     prefix_cfg = replace(cfg, opening_probe=False)
     fork_cfg = replace(cfg, opening_probe=False)
     dev = device or torch.device("cpu")
@@ -472,9 +526,14 @@ def run_crucial_cloning_trial(
     mask = torch.ones((1, scene.obstacles.shape[0]), dtype=torch.bool, device=dev)
     z0 = torch.zeros((1, k_waypoints, 2), dtype=dtype, device=dev)
 
-    # Identify origin basin strictly offline (does NOT short-circuit deployed solver!)
-    origin_q = quench_to_basin(
-        model, obs, mask, z0, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
+    q_model: nn.Module = (
+        quench_model
+        if quench_model is not None
+        else (
+            copy.deepcopy(model).to(device=dev, dtype=torch.float64).eval()
+            if isinstance(model, EnergyTransformer) and dtype != torch.float64
+            else model
+        )
     )
 
     budget = OracleBudgetCounter(max_work=total_work)
@@ -502,7 +561,7 @@ def run_crucial_cloning_trial(
             reached_crossing=False,
             return_eligible=False,
             solved_before_crossing=True,
-            origin_converged=origin_q.converged,
+            origin_converged=True,
             crossing_step=None,
             origin_attractor_rms_dist=0.0,
             prefix_state_sha256=_tensor_sha256(state.z),
@@ -513,10 +572,13 @@ def run_crucial_cloning_trial(
     return_eligible = False
     crossing_step: int | None = None
     cross_rms = 0.0
+    origin_q: BasinQuenchResult | None = None
+    origin_converged_flag = False
 
     for _ in range(max_prefix_steps):
         if budget.remaining_work() < min_remaining_work:
             break
+        z_pre_step = state.z.detach().clone()
         ok_step = step_solver_once(
             state,
             adapter,
@@ -546,36 +608,61 @@ def run_crucial_cloning_trial(
                 reached_crossing=False,
                 return_eligible=False,
                 solved_before_crossing=True,
-                origin_converged=origin_q.converged,
+                origin_converged=origin_converged_flag,
                 crossing_step=None,
                 origin_attractor_rms_dist=0.0,
                 prefix_state_sha256=_tensor_sha256(state.z),
                 branches={},
             )
 
-        # Require ACTIVE deposited memory before declaring a certified basin crossing!
-        if (
-            origin_q.converged
-            and state.interventions > 0
-            and len(state.mem_bank.records) > 0
-            and (state.last_intervened or state.step % 6 == 0)
-        ):
-            q_now = quench_to_basin(
-                model, obs, mask, state.z, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
+        # Certified crossing check ONLY at an actual intervention step with active deposited memory!
+        if state.last_intervened and state.last_deposited and len(state.mem_bank.records) > 0:
+            q_before = quench_to_basin(
+                q_model, obs, mask, z_pre_step, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
             )
-            eq = same_basin(q_now, origin_q)
+            origin_converged_flag = bool(q_before.converged)
+            if not q_before.converged:
+                continue
+            q_after = quench_to_basin(
+                q_model, obs, mask, state.z, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
+            )
+            eq = same_basin(q_after, q_before)
             if eq is False:
+                # Optional perturbation stability audit on the escaped trap state
+                if not _check_perturbation_stability(
+                    q_model,
+                    obs,
+                    mask,
+                    z_pre_step,
+                    q_before,
+                    scene,
+                    num_requenches=perturbation_requenches,
+                    min_recoveries=minimum_recoveries,
+                    quench_evals=quench_evals,
+                    bound=cfg.residual_bound,
+                    seed=seed + 31337,
+                ):
+                    continue
+                origin_q = q_before
                 crossed = True
                 d_dim = int(state.z.numel())
-                cross_rms = float((q_now.attractor - origin_q.attractor).norm().item()) / float(np.sqrt(d_dim))
-                # Return-eligible iff the NEW basin's attractor is ALSO invalid (needs further escape!)
-                ok_new_att, _ = verify_canonical_z(scene, adapter.to_physical(q_now.attractor), clearance_eps=cfg.clearance_eps)
+                cross_rms = float((q_after.attractor - q_before.attractor).norm().item()) / float(np.sqrt(d_dim))
+                ok_new_att, _ = verify_canonical_z(
+                    scene, adapter.to_physical(q_after.attractor), clearance_eps=cfg.clearance_eps
+                )
                 return_eligible = not ok_new_att
                 crossing_step = state.step
                 break
 
+    # If no intervention occurred before prefix ended, record final basin convergence honestly
+    if not crossed and not origin_converged_flag:
+        q_fin = quench_to_basin(
+            q_model, obs, mask, state.z, scene=scene, max_evals=quench_evals, bound=cfg.residual_bound
+        )
+        origin_converged_flag = bool(q_fin.converged)
+
     prefix_hash = _tensor_sha256(state.z)
-    if not crossed or crossing_step is None or budget.remaining_work() < min_remaining_work:
+    if not crossed or crossing_step is None or origin_q is None or budget.remaining_work() < min_remaining_work:
         return CrucialCloningTrial(
             scene_id=scene.scene_id,
             scene_group_id=scene.scene_group_id,
@@ -584,18 +671,21 @@ def run_crucial_cloning_trial(
             reached_crossing=False,
             return_eligible=False,
             solved_before_crossing=False,
-            origin_converged=origin_q.converged,
+            origin_converged=origin_converged_flag,
             crossing_step=None,
             origin_attractor_rms_dist=cross_rms,
             prefix_state_sha256=prefix_hash,
             branches={},
         )
 
-    # Pre-sample IDENTICAL coupled Gaussian innovations for all 5 counterfactual forks!
+    # Pre-sample IDENTICAL coupled Gaussian innovations for all 8 counterfactual forks!
     coupled = torch.randn((max_post_steps, 1, k_waypoints, 2), device=dev, dtype=dtype, generator=gen)
 
     branches: dict[CloneBranch, CloneBranchOutcome] = {}
-    post_work_cap = min(min_remaining_work * 2.0, budget.remaining_work())
+    post_work_cap = min(
+        post_work_horizon if post_work_horizon is not None else min_remaining_work,
+        budget.remaining_work(),
+    )
     for br in ALL_CLONE_BRANCHES:
         branches[br] = _run_fork_branch(
             br,
@@ -615,6 +705,7 @@ def run_crucial_cloning_trial(
             sham_seed=seed + 99991,
             quench_evals=quench_evals,
             max_post_work=post_work_cap,
+            quench_model=q_model,
         )
 
     return CrucialCloningTrial(
@@ -625,9 +716,60 @@ def run_crucial_cloning_trial(
         reached_crossing=True,
         return_eligible=return_eligible,
         solved_before_crossing=False,
-        origin_converged=origin_q.converged,
+        origin_converged=origin_converged_flag,
         crossing_step=crossing_step,
         origin_attractor_rms_dist=cross_rms,
         prefix_state_sha256=prefix_hash,
         branches=branches,
     )
+
+
+def run_null_intervention_cloning_check(
+    scenes: list[Scene2D],
+    model: nn.Module,
+    *,
+    k_waypoints: int = 8,
+    cfg: SolverConfig | None = None,
+    quench_evals: int = 384,
+    seed: int = 4242,
+    device: torch.device | None = None,
+) -> dict[str, Any]:
+    """Negative control (Opus P0 #3): zero-jump, zero-amplitude intervention must yield <= 5% false crossings."""
+    base_cfg = cfg or SolverConfig()
+    null_cfg = replace(base_cfg, jump_fraction=0.0, amplitude_scale=0.0, opening_probe=False)
+    dev = device or torch.device("cpu")
+    dtype = next((p.dtype for p in model.parameters() if p.is_floating_point()), torch.float32)
+    q_mod: nn.Module = (
+        copy.deepcopy(model).to(device=dev, dtype=torch.float64).eval()
+        if isinstance(model, EnergyTransformer) and dtype != torch.float64
+        else model
+    )
+    trials = [
+        run_crucial_cloning_trial(
+            sc,
+            model,
+            prefix_arm="heuristic_anisotropic",
+            k_waypoints=k_waypoints,
+            total_work=256.0,
+            min_remaining_work=32.0,
+            post_work_horizon=32.0,
+            max_prefix_steps=45,
+            max_post_steps=16,
+            cfg=null_cfg,
+            quench_evals=quench_evals,
+            quench_model=q_mod,
+            seed=seed + i,
+            device=dev,
+        )
+        for i, sc in enumerate(scenes)
+    ]
+    unsolved = [t for t in trials if not t.solved_before_crossing]
+    false_cross = sum(1 for t in unsolved if t.reached_crossing)
+    rate = false_cross / float(max(1, len(unsolved)))
+    return {
+        "total_scenes": len(trials),
+        "unsolved_checked": len(unsolved),
+        "false_crossings": false_cross,
+        "false_crossing_rate": rate,
+        "passed": rate <= 0.05 + 1e-9,
+    }

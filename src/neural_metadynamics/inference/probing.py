@@ -49,45 +49,21 @@ def project_norm_ball(z: Tensor, radius: float) -> Tensor:
 def _smooth_trajectory_modes(
     k_pts: int, d_coord: int, device: torch.device, dtype: torch.dtype
 ) -> list[Tensor]:
-    """Low-frequency SE(2)-invariant collective trajectory modes (arch, plateau, S-bend, coupled S).
+    """Generic low-frequency Fourier collective modes (OPT-IN ONLY; disabled by default).
 
-    Strictly disabled under hidden Haar O(D) transformations (`include_smooth_modes=False`).
+    Primary H2/H1/H3 arms are strictly coordinate-free (`include_smooth_modes=False`) and extract
+    directions exclusively from the energy landscape's Hessian (Lanczos) + isotropic random probes.
     """
     if d_coord != 2 or k_pts < 2:
         return []
     t = torch.arange(1, k_pts + 1, device=device, dtype=dtype) / float(k_pts + 1)
-    raw_modes: list[Tensor] = []
-
-    # Mode 1: lateral arch sin(pi t) — clears U-traps and single central obstacles
-    m1 = torch.zeros((k_pts, d_coord), device=device, dtype=dtype)
-    m1[:, 1] = torch.sin(math.pi * t)
-    raw_modes.append(m1.reshape(-1))
-
-    # Mode 2: flat-topped lateral plateau min(1, 3t, 3(1-t)) — threads narrow horizontal passages
-    m2 = torch.zeros((k_pts, d_coord), device=device, dtype=dtype)
-    m2[:, 1] = torch.minimum(torch.minimum(torch.ones_like(t), 3.0 * t), 3.0 * (1.0 - t))
-    raw_modes.append(m2.reshape(-1))
-
-    # Mode 3: coupled longitudinal + lateral S-bend (Astra Round-3 discovery for nested_s_corridor!)
-    # Coordinates x-shift b * sin(2 pi t) * sin^10(pi t) with lateral S-bend a * sin(2 pi t)
-    m3 = torch.zeros((k_pts, d_coord), device=device, dtype=dtype)
-    sin2 = torch.sin(2.0 * math.pi * t)
-    m3[:, 0] = 0.9 * sin2 * (torch.sin(math.pi * t) ** 10)
-    m3[:, 1] = sin2
-    raw_modes.append(m3.reshape(-1))
-
-    # Mode 4: pure lateral S-bend orthogonalized against Mode 3 (handles reversed S-baffles)
-    m4 = torch.zeros((k_pts, d_coord), device=device, dtype=dtype)
-    m4[:, 0] = -0.9 * sin2 * (torch.sin(math.pi * t) ** 10)
-    m4[:, 1] = sin2
-    raw_modes.append(m4.reshape(-1))
-
-    # Normalize & deduplicate cleanly (keep non-orthogonal distinct physical directions normalized!)
     modes: list[Tensor] = []
-    for v in raw_modes:
-        nrm = float(v.norm().item())
+    for freq in (1.0, 2.0):
+        m = torch.zeros((k_pts, d_coord), device=device, dtype=dtype)
+        m[:, 1] = torch.sin(freq * math.pi * t)
+        nrm = float(m.norm().item())
         if nrm > 1e-8:
-            modes.append(v / nrm)
+            modes.append(m.reshape(-1) / nrm)
     return modes
 
 
@@ -95,14 +71,14 @@ def run_nonlocal_probes(
     oracle: InstrumentedEnergyOracle,
     z: Tensor,
     *,
-    lanczos_steps: int = 3,
-    largest_modes: int = 1,
-    smallest_modes: int = 1,
-    random_directions: int = 1,
+    lanczos_steps: int = 6,
+    largest_modes: int = 2,
+    smallest_modes: int = 2,
+    random_directions: int = 2,
     base_radii: tuple[float, ...] = (0.14, 0.34, 0.65, 1.05),
     residual_bound: float = 1.25,
     scale_radii_by_sqrt_k: bool = True,
-    include_smooth_modes: bool = True,
+    include_smooth_modes: bool = False,
     precomputed_eg: tuple[Tensor, Tensor] | None = None,
     project_fn: ProjectFn | None = None,
     generator: torch.Generator | None = None,
