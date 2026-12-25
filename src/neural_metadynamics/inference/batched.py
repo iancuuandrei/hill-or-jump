@@ -126,10 +126,10 @@ def run_batched_solver(
     cfg = cfg or SolverConfig()
     dev = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    # Fast vectorized path for non-probing gradient/momentum arms on EnergyTransformer
-    # (now supports oriented workspace projection cleanly on GPU & CPU!)
+    # Fast vectorized GPU path for matched-work runs (when max_wall_s is None, so Budget B
+    # measures true per-scene wall-clock latency fairly without batch-time inflation!)
     vectorized_arms = {"ems_gd", "ems_nag", "ems_ula", "ems_restarts", "event_triggered_heavy_ball"}
-    if isinstance(model, EnergyTransformer) and arm_c in vectorized_arms:
+    if isinstance(model, EnergyTransformer) and arm_c in vectorized_arms and max_wall_s is None:
         results: list[SolverRunResult] = []
         for start in range(0, len(scenes), batch_size):
             chunk = scenes[start : start + batch_size]

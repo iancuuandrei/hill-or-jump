@@ -70,8 +70,8 @@ benchmark:
   oracle_calls: 96
   wall_ms: 60
   search_seeds: [101]
-  lanczos_steps: 6
-  probe_radii: [0.14, 0.34, 0.65, 1.05]
+  lanczos_steps: 4
+  probe_radii: [0.20, 0.50, 0.95]
   probe_directions: 4
   memory_capacity: 4
 
@@ -83,7 +83,8 @@ cloning:
   mode: analytic_fixture
   screening_roots: 8
   target_forks: 4
-  post_crossing_calls: 32
+  minimum_remaining_calls: 96
+  post_crossing_calls: 96
 
 evolution:
   mode: wiring_test

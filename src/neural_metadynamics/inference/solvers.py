@@ -107,14 +107,14 @@ class SolverConfig:
     intervention_cooldown: int = 8
     max_restarts: int = 8
     restart_stagnation_steps: int = 12
-    # Coordinate-free probing parameters (identical across Q=I and Haar O(D); zero template library!)
+    # Coordinate-free probing parameters (identical across Q=I and Haar O(D); 34 work/probe, zero templates!)
     opening_probe: bool = False
     include_smooth_modes: bool = False
-    lanczos_steps: int = 6
-    largest_modes: int = 2
-    smallest_modes: int = 2
+    lanczos_steps: int = 4
+    largest_modes: int = 1
+    smallest_modes: int = 1
     random_directions: int = 2
-    probe_radii: tuple[float, ...] = (0.14, 0.34, 0.65, 1.05)
+    probe_radii: tuple[float, ...] = (0.20, 0.50, 0.95)
     scale_radii_by_sqrt_k: bool = True
     # Metadynamics & plasticity parameters (default: pure low_rank_ridge matching Theorem 1.4!)
     amplitude_scale: float = 1.5

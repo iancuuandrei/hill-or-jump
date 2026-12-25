@@ -71,7 +71,7 @@ def test_all_nine_solver_arms_respect_budget() -> None:
 
     twin_a, _ = make_geometric_twins_fixture()
     energy = AnalyticControlEnergy(compact_support_radius=0.18, robot_radius=0.025).eval()
-    bnet = BarrierGeometryNet(num_radii=4, hidden=32, rank=2).eval()
+    bnet = BarrierGeometryNet(num_radii=len(SolverConfig().probe_radii), hidden=32, rank=2).eval()
     obs = torch.tensor(twin_a.to_canonical_obstacles(), dtype=torch.float32).unsqueeze(0)
     mask = torch.ones((1, 2), dtype=torch.bool)
     max_work = 180.0
