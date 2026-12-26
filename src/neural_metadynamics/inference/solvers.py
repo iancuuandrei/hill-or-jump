@@ -474,13 +474,6 @@ def _is_stagnated(state: SolverState, grad_rms: float, cfg: SolverConfig) -> boo
     disp = float((state.hist_z[-1] - state.hist_z[-(w + 1)]).norm().item())
     if disp < cfg.stagnation_disp_tol:
         return True
-    # Detect steep-wall limit-cycle oscillations where best energy fails to improve over 2*w steps
-    if state.steps_since_int >= max(cooldown, 2 * w) and len(state.hist_e) >= 2 * w:
-        prev_min = min(state.hist_e[-2 * w : -w])
-        curr_min = min(state.hist_e[-w:])
-        rel_osc_drop = (prev_min - curr_min) / max(1.0, abs(prev_min))
-        if rel_osc_drop < cfg.stagnation_energy_rel:
-            return True
     if len(state.hist_e) >= w + 1:
         e_old = state.hist_e[-(w + 1)]
         e_now = state.hist_e[-1]

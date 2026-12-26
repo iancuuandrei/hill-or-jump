@@ -1157,9 +1157,11 @@ def run_config_pipeline(
             cal_source = "config_wall_ms"
         else:
             cal_panel = qual_sub.scenes[: min(len(qual_sub.scenes), cfg.wall_calibration_roots)]
+            # Pass max_wall_s=60.0 to force true sequential batch=1 execution matching Budget B!
             cal_runs = run_batched_solver(
                 "ems_gd", cal_panel, ema_eval, k_waypoints=cfg.waypoints,
-                max_work=float(cfg.wall_reference_gd_steps * 2), max_steps=cfg.wall_reference_gd_steps,
+                max_work=float(cfg.wall_reference_gd_steps * 2), max_wall_s=60.0,
+                max_steps=cfg.wall_reference_gd_steps,
                 cfg=solver_cfg, seed=cfg.seed + 5400, device=seq_dev,
             )
             med_ms = float(np.median([float(r.ledger.wall_ns) / 1e6 for r in cal_runs])) if cal_runs else 60.0

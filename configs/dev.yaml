@@ -33,9 +33,9 @@ energy:
   updates: 10000
   lr: 0.0003
   eqm_lambda: 1.0
-  contrastive_beta: 0.25
-  margin_weight: 0.40
-  margin: 3.0
+  contrastive_beta: 0.12
+  margin_weight: 0.15
+  margin: 0.60
   negatives: 4
   max_grad_norm: 1.0
   ema: 0.999

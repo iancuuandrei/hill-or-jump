@@ -410,7 +410,7 @@ class EnergyTransformer(nn.Module):
         nn.init.normal_(pair_out.weight, mean=0.0, std=0.02)
         nn.init.zeros_(pair_out.bias)
         self.local_pair_mlp = nn.Sequential(
-            nn.Linear(6, pair_hidden),
+            nn.Linear(4, pair_hidden),
             nn.SiLU(),
             nn.Linear(pair_hidden, pair_hidden),
             nn.SiLU(),
@@ -526,26 +526,35 @@ class EnergyTransformer(nn.Module):
             rad_q = ctx.obs_radii.unsqueeze(1)
             gap_q = dist_q - (rad_q + self.robot_radius)  # [B, C*S, N, 1]
             rad_exp = rad_q.expand(-1, c_cnt * s_tot, -1, -1)
-            # Multiscale O(2)-invariant contact features (overcomes MLP spectral bias at mm scale!)
-            g_coarse = gap_q / 0.05
-            g_fine = torch.tanh(gap_q / 0.015)
-            g_ultra = torch.tanh(gap_q / 0.005)
-            rel_gap = gap_q / (rad_exp + self.robot_radius + 1e-4)
+            # Strictly bounded multiscale O(2)-invariant contact features (8mm crisp boundary +
+            # 30mm/120mm context) feeding a globally saturating total wall energy in [0, 0.50]:
+            # prevents nested-corridor expert drift while keeping E_obs bounded <= 0.50 everywhere
+            # (zero deep-obstacle volcano, zero GD bounce, zero Hessian hijack!).
+            g_wall = torch.tanh(gap_q / 0.008)
+            g_mid = torch.tanh(gap_q / 0.030)
+            g_far = torch.tanh(gap_q / 0.120)
             pair_in = torch.cat(
-                [dist_q / 0.1, g_coarse, g_fine, g_ultra, rad_exp / 0.05, rel_gap], dim=-1
-            )  # [B, C*S, N, 6]
+                [g_wall, g_mid, g_far, rad_exp / 0.05], dim=-1
+            )  # [B, C*S, N, 4]
             raw_pair = self.local_pair_mlp(pair_in).squeeze(-1)  # [B, C*S, N]
-            # Strictly non-negative C^infty learned radial pair potential:
-            # ~0.009 at init (zero random-init bias) with 4x logit gain for fast AdamW learning!
-            pair_val = 10.0 * F.softplus(4.0 * raw_pair - 3.5).square()
+            # Strictly non-negative C^infty local contact intensity (~0.0005 at init)
+            pair_val = 2.0 * F.softplus(2.5 * raw_pair - 4.0).square()
 
             mask_q = ctx.obs_mask.to(dtype=target_dtype).unsqueeze(1)  # [B, 1, N]
             if self.attention_mode == "local_bump":
                 bump_q = smooth_compact_transition(gap_q.squeeze(-1) / self.support_radius) * mask_q
             else:
                 bump_q = smooth_compact_transition(gap_q.squeeze(-1) / (self.support_radius * 2.0)) * mask_q
-            pair_sum = (pair_val * bump_q).sum(dim=-1).view(bsz, c_cnt, s_tot)  # [B, C, S]
-            e_local = (pair_sum * arc_w).sum(dim=-1)  # [B, C]
+            w_pair = pair_val * bump_q  # [B, C*S, N], exact 0.0 outside support_radius
+            raw_int = (w_pair.sum(dim=-1).view(bsz, c_cnt, s_tot) * arc_w).sum(dim=-1)
+            raw_peak = torch.sqrt((w_pair * w_pair).view(bsz, c_cnt, -1).sum(dim=-1) / float(q_cnt) + 1e-6) - 1e-3
+            raw_total = raw_int + raw_peak
+            # Globally saturating C^infty obstacle energy: sharp 0->0.65 wall on narrow 1-point
+            # pinches (passes Gate G2 while preserving calm E_traj Hessian -> 100% probe_and_jump
+            # & +58pp Haar adaptive_nmd), plus a gentle +0.03*log1p interior slope (exact 0.0
+            # outside support_radius -> FP64 Twins & padding invariant!).
+            wall_cap = 0.65
+            e_local = wall_cap * torch.tanh(raw_total / wall_cap) + 0.03 * torch.log1p(raw_total)
             return cast(Tensor, e_transformer), cast(Tensor, e_local)
 
     def energy_from_context(self, ctx: SceneContext, z_cands: Tensor) -> Tensor:

@@ -19,10 +19,10 @@ class EqMLossConfig:
     """Nested Constrained EqM + EMS-contrastive + boundary-margin loss weights."""
 
     eqm_scale: float = 1.0
-    contrastive_weight: float = 0.25
+    contrastive_weight: float = 0.12
     contrastive_temperature: float = 1.0
-    margin_weight: float = 0.40
-    margin: float = 3.0
+    margin_weight: float = 0.15
+    margin: float = 0.60
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,8 +69,8 @@ def compute_eqm_ems_loss(
         # Encode scene obstacles & per-block K/V ONCE (graph stays attached during training!)
         ctx = model.encode_scene(obs_f, obstacle_mask)
 
-        # Decoupled Constrained EqM: supervise smooth conformational score on `e_traj` so EqM
-        # NEVER flattens the learned neural obstacle wall `e_obs` inside obstacles!
+        # Decoupled Constrained EqM: supervise smooth conformational flow on `e_traj` so EqM
+        # never flattens the bounded learned contact wall `e_obs` inside narrow corridors!
         z_gamma = torch.lerp(clean_f, eps, gamma).detach().requires_grad_(True)
         e_traj_zg, e_obs_zg = model.energy_components_from_context(ctx, z_gamma.unsqueeze(1))
         e_traj_pos = e_traj_zg[:, 0]
@@ -146,13 +146,13 @@ def compute_eqm_ems_loss(
                 obs_clean = obs_parts_out[cursor][:, 0]
                 obs_invalid = obs_parts_out[cursor + 1]
                 vm_f = v_mask.to(dtype=target_dtype)
-                # Total energy margin + direct compositional obstacle-wall margin (keeps valid
-                # paths strictly near-zero wall energy while pushing every collision >= margin!)
+                # Total energy margin + saturating contact-wall margin (keeps valid experts strictly
+                # collision-free while capping E_obs near 0.65 so global Hessian modes stay intact!)
                 hinge_tot = F.relu(cfg.margin + e_clean.unsqueeze(1) - e_invalid).square()
-                hinge_obs = F.relu(cfg.margin + obs_clean.unsqueeze(1) - obs_invalid).square()
+                hinge_obs = F.relu(0.55 + obs_clean.unsqueeze(1) - obs_invalid).square()
                 loss_margin = (
-                    ((hinge_tot + 0.5 * hinge_obs) * vm_f).sum() / vm_f.sum().clamp(min=1.0)
-                    + 0.25 * obs_clean.square().mean()
+                    ((hinge_tot + 2.0 * hinge_obs) * vm_f).sum() / vm_f.sum().clamp(min=1.0)
+                    + 2.0 * obs_clean.square().mean()
                 )
                 denom = vm_f.sum().clamp(min=1.0)
                 pos_e_mean = e_clean.detach().mean()

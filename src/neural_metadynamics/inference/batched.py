@@ -266,22 +266,16 @@ def _run_vectorized_descent_chunk(
             e_i = float(e_cpu[row])
             last_e[i] = e_i
             hist_e_ring[i].append(e_i)
-            if len(hist_e_ring[i]) > 2 * cfg.stagnation_window + 4:
+            if len(hist_e_ring[i]) > cfg.stagnation_window + 3:
                 hist_e_ring[i].pop(0)
             g_i = g_act[row : row + 1]
             g_nrm = float(g_i.norm().item())
             w_s = cfg.stagnation_window
-            osc_stag = False
-            if len(hist_e_ring[i]) >= 2 * w_s:
-                p_min = min(hist_e_ring[i][-2 * w_s : -w_s])
-                c_min = min(hist_e_ring[i][-w_s:])
-                if (p_min - c_min) / max(1.0, abs(p_min)) < cfg.stagnation_energy_rel:
-                    osc_stag = True
-            # Check stagnation for restarts / heavy-ball kick
+            # Check stagnation for restarts / heavy-ball kick (mirrors solvers.py cleanly!)
             intervened = False
             if arm == "ems_restarts" and restarts_used[i] < cfg.max_restarts and steps_since_int[i] >= cfg.restart_stagnation_steps and len(hist_ring[i]) >= w_s:
                 disp = float((hist_ring[i][-1] - hist_ring[i][-w_s]).norm().item())
-                if disp < cfg.stagnation_disp_tol or (osc_stag and steps_since_int[i] >= max(cfg.restart_stagnation_steps, 2 * w_s)):
+                if disp < cfg.stagnation_disp_tol:
                     z[i : i + 1] = 0.55 * torch.randn((1, k_waypoints, 2), device=device, dtype=dtype, generator=gens[i])
                     mom[i].zero_()
                     restarts_used[i] += 1
@@ -292,7 +286,7 @@ def _run_vectorized_descent_chunk(
                     intervened = True
             elif arm == "event_triggered_heavy_ball" and steps_since_int[i] >= cfg.intervention_cooldown and len(hist_ring[i]) >= w_s:
                 disp = float((hist_ring[i][-1] - hist_ring[i][-w_s]).norm().item())
-                if disp < cfg.stagnation_disp_tol or (osc_stag and steps_since_int[i] >= max(cfg.intervention_cooldown, 2 * w_s)):
+                if disp < cfg.stagnation_disp_tol:
                     kd = torch.randn((1, k_waypoints, 2), device=device, dtype=dtype, generator=gens[i])
                     if g_nrm > 1e-6:
                         gu = g_i / g_nrm
