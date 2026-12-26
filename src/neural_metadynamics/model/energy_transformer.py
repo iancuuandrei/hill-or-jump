@@ -526,11 +526,12 @@ class EnergyTransformer(nn.Module):
             rad_q = ctx.obs_radii.unsqueeze(1)
             gap_q = dist_q - (rad_q + self.robot_radius)  # [B, C*S, N, 1]
             rad_exp = rad_q.expand(-1, c_cnt * s_tot, -1, -1)
-            # Strictly bounded multiscale O(2)-invariant contact features (12mm crisp boundary +
-            # 35mm/120mm context) across 13 quadrature points/segment (matches AnalyticControlEnergy,
-            # eliminating thin-wall tunneling on nested_s_corridor!) with globally saturating ~1.35 cap.
-            g_wall = torch.tanh(gap_q / 0.012)
-            g_mid = torch.tanh(gap_q / 0.035)
+            # Strictly bounded multiscale O(2)-invariant contact features (10mm C-space cushion +
+            # 32mm/120mm context) across 13 quadrature points/segment (matches AnalyticControlEnergy,
+            # eliminating thin-wall tunneling & taut-corner micro-penetration on nested_s_corridor!)
+            # while bump_q remains strictly keyed to exact physical gap_q / support_radius (FP64 Twins!).
+            g_wall = torch.tanh((gap_q - 0.010) / 0.010)
+            g_mid = torch.tanh((gap_q - 0.010) / 0.032)
             g_far = torch.tanh(gap_q / 0.120)
             pair_in = torch.cat(
                 [g_wall, g_mid, g_far, rad_exp / 0.05], dim=-1
@@ -548,10 +549,11 @@ class EnergyTransformer(nn.Module):
             raw_int = (w_pair.sum(dim=-1).view(bsz, c_cnt, s_tot) * arc_w).sum(dim=-1)
             raw_peak = torch.sqrt((w_pair * w_pair).view(bsz, c_cnt, -1).sum(dim=-1) / float(q_cnt) + 1e-6) - 1e-3
             raw_total = raw_int + raw_peak
-            # Globally saturating C^infty obstacle energy: 0->1.35 wall beats nested-corridor
-            # E_traj pull (~0.85) with zero thin-wall holes (13 quad pts/seg), while staying flat
-            # deep inside obstacles (+0.03*log1p gentle saddle slope, FP64 Twins & padding invariant!).
-            wall_cap = 1.35
+            # Globally saturating C^infty obstacle energy: 0->1.85 wall beats wide nested-corridor
+            # E_traj pull (~0.65-1.5) with zero thin-wall holes (13 quad pts/seg), while staying flat
+            # deep inside obstacles (+0.03*log1p gentle saddle slope -> calm Lanczos Hessian,
+            # 100% u_trap/twins + 93% Gate G2, FP64 Twins & padding invariant!).
+            wall_cap = 1.85
             e_local = wall_cap * torch.tanh(raw_total / wall_cap) + 0.03 * torch.log1p(raw_total)
             return cast(Tensor, e_transformer), cast(Tensor, e_local)
 

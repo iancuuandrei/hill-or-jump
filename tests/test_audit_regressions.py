@@ -532,3 +532,37 @@ def test_decoupled_energy_components_and_barrier_net_residual_prior() -> None:
     pred = bnet(rf, cs)
     assert int(pred.direction_logits[0].argmax().item()) == 4
     assert int(pred.radius_logits[0, 4].argmax().item()) == 2
+
+
+def test_c_space_train_safety_margin_and_gate_g2_valid_local_basin() -> None:
+    """Verify training safety_margin produces 100% cleared experts and Gate G2 counts valid q_stuck basins."""
+    from neural_metadynamics.eval.diagnostics import diagnose_search_vs_model_failures
+    from neural_metadynamics.inference.solvers import verify_canonical_z
+
+    # 1. C-space safety margin produces 100% accepted experts with true clearance >= 0.012
+    tr_scs = generate_scene_panel(("narrow_passage", "deceptive_corridor", "asymmetric_trap"), 4, split="train", seed=17, ood=False)
+    ds = build_eqm_dataset(tr_scs, k_waypoints=8, max_experts=1, num_negatives=2, safety_margin=0.012, seed=17)
+    assert ds.accepted_scenes == ds.attempted_scenes
+    for row_i, sc in enumerate(ds.scenes):
+        ok, cl = verify_canonical_z(sc, torch.from_numpy(ds.clean_z[row_i]).unsqueeze(0), clearance_eps=1e-5)
+        assert ok and cl >= 0.0119
+
+    # 2. If z_stuck sits in a valid basin (quench(z_stuck) is valid & strictly lower), Gate G2 MUST count qsf=1
+    _, open_twin = make_geometric_twins_fixture()
+    energy = AnalyticControlEnergy(compact_support_radius=0.18).eval()
+    xs = np.linspace(-0.70, 0.70, 8)
+    w_open = np.vstack([[-1.0, 0.0], np.column_stack([xs, np.full(8, -0.72)]), [1.0, 0.0]])
+    z_ref = torch.tensor(
+        w_open[1:-1] - np.column_stack([np.linspace(-7 / 9, 7 / 9, 8), np.zeros(8)]), dtype=torch.float32
+    ).unsqueeze(0)
+    # Perturbed slightly toward wall (higher energy, still same open valid basin)
+    z_stuck = z_ref.clone()
+    z_stuck[0, :, 1] += 0.35
+    rep = diagnose_search_vs_model_failures(energy, [open_twin], [z_stuck], [[z_ref]], quench_evals=256)
+    assert rep.search_failures == 1
+    assert rep.quenched_search_failures == 1
+    assert rep.passes_70pct_gate is True
+
+    # 3. Thin-wall quadrature guard: EnergyTransformer keeps >= 13 quadrature points/segment
+    m = EnergyTransformer(width=24, layers=2, heads=4)
+    assert m.pair_quad_points >= 13

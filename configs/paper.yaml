@@ -15,6 +15,7 @@ scene:
   transfer_waypoints: 16
   robot_radius: 0.025
   clearance_epsilon: 0.00001
+  train_safety_margin: 0.012
   train_roots: 60000
   validation_roots: 6000
   qualification_roots_per_family: 512
@@ -49,10 +50,10 @@ energy:
   optimizer: adamw
   lr: 0.0002
   weight_decay: 0.01
-  eqm_lambda: 0.85
+  eqm_lambda: 0.65
   contrastive_beta: 0.15
   margin_weight: 0.20
-  margin: 1.25
+  margin: 1.75
   negatives: 4
   max_grad_norm: 1.0
   ema: 0.999

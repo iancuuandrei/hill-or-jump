@@ -12,6 +12,7 @@ scene:
   ood_families: [u_trap, nested, twins]
   waypoints: 8
   robot_radius: 0.025
+  train_safety_margin: 0.012
   roots_per_family: 12
   train_roots: 2048
   validation_roots: 256
@@ -32,10 +33,10 @@ energy:
   batch_size: 32
   updates: 10000
   lr: 0.0003
-  eqm_lambda: 0.85
+  eqm_lambda: 0.65
   contrastive_beta: 0.15
   margin_weight: 0.20
-  margin: 1.25
+  margin: 1.75
   negatives: 4
   max_grad_norm: 1.0
   ema: 0.999

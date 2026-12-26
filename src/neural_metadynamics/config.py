@@ -26,6 +26,7 @@ class ExperimentConfig:
     waypoints: int
     robot_radius: float
     clearance_eps: float
+    train_safety_margin: float
     train_roots: int
     validation_roots: int
     qualification_roots_per_family: int
@@ -146,6 +147,7 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
         waypoints=int(sc.get("waypoints", 8)),
         robot_radius=float(sc.get("robot_radius", 0.025)),
         clearance_eps=float(sc.get("clearance_epsilon", 1e-5)),
+        train_safety_margin=float(sc.get("train_safety_margin", 0.012)),
         train_roots=int(sc.get("train_roots", 256)),
         validation_roots=int(sc.get("validation_roots", 64)),
         qualification_roots_per_family=int(sc.get("qualification_roots_per_family", default_qual_roots)),
@@ -163,10 +165,10 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
         energy_checkpoint_every=ckpt_every,
         energy_lr=float(en.get("lr", 2e-4)),
         energy_ema=float(en.get("ema", 0.999)),
-        energy_eqm_scale=float(en.get("eqm_lambda", 0.85)),
+        energy_eqm_scale=float(en.get("eqm_lambda", 0.65)),
         energy_contrastive_weight=float(en.get("contrastive_beta", 0.15)),
         energy_margin_weight=float(en.get("margin_weight", 0.20)),
-        energy_margin=float(en.get("margin", 1.25)),
+        energy_margin=float(en.get("margin", 1.75)),
         energy_negatives=int(en.get("negatives", 4)),
         energy_seeds=tuple(int(s) for s in en.get("seeds", [11])),
         methods=methods,

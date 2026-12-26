@@ -114,24 +114,32 @@ def diagnose_search_vs_model_failures(
         q_stuck = quench_to_basin(
             q_model, obs, mask, z_stuck.to(device=dev, dtype=dtype), scene=sc, max_evals=quench_evals
         )
+        stuck_quench_valid = (
+            verify_canonical_z(sc, q_stuck.attractor, clearance_eps=clearance_eps)[0]
+            if q_stuck.converged
+            else False
+        )
 
-        found_lower_valid = False
-        found_lower_quenched = False
-        any_converged = False
-        for z_ref in ref_list:
-            q_ref = quench_to_basin(
-                q_model, obs, mask, z_ref.to(device=dev, dtype=dtype), scene=sc, max_evals=quench_evals
-            )
-            if not q_ref.converged:
-                continue
-            any_converged = True
-            ref_valid, _ = verify_canonical_z(sc, q_ref.attractor, clearance_eps=clearance_eps)
-            if ref_valid and q_ref.energy < e_stuck:
-                found_lower_valid = True
-            if ref_valid and q_stuck.converged and q_ref.energy < q_stuck.energy:
-                found_lower_quenched = True
-            if found_lower_valid and found_lower_quenched:
-                break
+        # If quenching z_stuck itself converges to a VALID strictly-lower attractor, GD merely ran
+        # out of budget before descending its own valid basin -> certified search failure!
+        found_lower_valid = bool(stuck_quench_valid and q_stuck.energy < e_stuck)
+        found_lower_quenched = bool(stuck_quench_valid and q_stuck.energy < e_stuck)
+        any_converged = bool(stuck_quench_valid)
+        if not (found_lower_valid and found_lower_quenched):
+            for z_ref in ref_list:
+                q_ref = quench_to_basin(
+                    q_model, obs, mask, z_ref.to(device=dev, dtype=dtype), scene=sc, max_evals=quench_evals
+                )
+                if not q_ref.converged:
+                    continue
+                any_converged = True
+                ref_valid, _ = verify_canonical_z(sc, q_ref.attractor, clearance_eps=clearance_eps)
+                if ref_valid and q_ref.energy < e_stuck:
+                    found_lower_valid = True
+                if ref_valid and q_stuck.converged and q_ref.energy < q_stuck.energy:
+                    found_lower_quenched = True
+                if found_lower_valid and found_lower_quenched:
+                    break
         if found_lower_valid:
             search_fail += 1
         else:

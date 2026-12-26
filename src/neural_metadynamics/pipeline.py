@@ -567,15 +567,18 @@ def run_config_pipeline(
         )
         train_ds = build_eqm_dataset(
             tr_scenes, k_waypoints=cfg.waypoints, max_experts=cfg.demonstrations_per_root,
-            num_negatives=cfg.energy_negatives, clearance_eps=cfg.clearance_eps, seed=cfg.seed,
+            num_negatives=cfg.energy_negatives, clearance_eps=cfg.clearance_eps,
+            safety_margin=cfg.train_safety_margin, seed=cfg.seed,
         )
         val_ds = build_eqm_dataset(
             va_scenes, k_waypoints=cfg.waypoints, max_experts=2,
-            num_negatives=cfg.energy_negatives, clearance_eps=cfg.clearance_eps, seed=cfg.seed + 1000,
+            num_negatives=cfg.energy_negatives, clearance_eps=cfg.clearance_eps,
+            safety_margin=cfg.train_safety_margin, seed=cfg.seed + 1000,
         )
         val_ood_ds = build_eqm_dataset(
             vo_scenes, k_waypoints=cfg.waypoints, max_experts=2,
-            num_negatives=cfg.energy_negatives, clearance_eps=cfg.clearance_eps, seed=cfg.seed + 1500,
+            num_negatives=cfg.energy_negatives, clearance_eps=cfg.clearance_eps,
+            safety_margin=0.0, seed=cfg.seed + 1500,
         )
         meta = {"preset": cfg.preset, "config_sha256": cfg.config_sha256, "git_sha": git_sha}
         save_dataset_shard(train_ds, shards_dir, split_name="train", metadata=meta)

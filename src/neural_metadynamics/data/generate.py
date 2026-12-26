@@ -118,6 +118,7 @@ def build_eqm_dataset(
     rrt_max_nodes: int = 400,
     residual_bound: float = 1.25,
     clearance_eps: float = 1e-5,
+    safety_margin: float = 0.0,
     seed: int = 2026,
     threads: int = 0,
 ) -> TrajectoryDataset:
@@ -148,7 +149,7 @@ def build_eqm_dataset(
             loc_obs[i, :n, 4] = sc.obstacles[:, 4]
         counts[i] = n
         bounds[i] = sc.bounds
-        radii[i] = sc.robot_radius
+        radii[i] = sc.robot_radius + safety_margin
         # Root-keyed seed independent of batch ordering!
         seeds[i] = np.uint64(mix_seed(seed, (sc.scene_group_id << 20) ^ sc.scene_id))
 
@@ -207,7 +208,7 @@ def build_eqm_dataset(
         w_cnt_cand[k] = n
         w_bnd_cand[k] = sc.bounds
         w_ang_cand[k] = sc.canonical_rotation_rad
-        w_rad_cand[k] = sc.robot_radius
+        w_rad_cand[k] = sc.robot_radius + safety_margin
 
     st_exp, _, _, _ = verify_paths(
         w_paths_arr,
@@ -259,7 +260,7 @@ def build_eqm_dataset(
         neg_cnt[row_i] = n
         neg_bnd[row_i] = sc.bounds
         neg_ang[row_i] = sc.canonical_rotation_rad
-        neg_rad[row_i] = sc.robot_radius
+        neg_rad[row_i] = sc.robot_radius + safety_margin
         neg_seeds[row_i] = np.uint64(mix_seed(seed ^ 0xA5A55A5A, (sc.scene_id << 8) ^ row_i))
 
     if num_negatives > 0:

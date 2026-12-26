@@ -18,11 +18,11 @@ from neural_metadynamics.model.energy_transformer import EnergyTransformer
 class EqMLossConfig:
     """Nested Constrained EqM + EMS-contrastive + boundary-margin loss weights."""
 
-    eqm_scale: float = 0.85
+    eqm_scale: float = 0.65
     contrastive_weight: float = 0.15
     contrastive_temperature: float = 1.0
     margin_weight: float = 0.20
-    margin: float = 1.25
+    margin: float = 1.75
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,10 +146,10 @@ def compute_eqm_ems_loss(
                 obs_clean = obs_parts_out[cursor][:, 0]
                 obs_invalid = obs_parts_out[cursor + 1]
                 vm_f = v_mask.to(dtype=target_dtype)
-                # Total energy margin + saturating contact-wall margin (keeps valid experts strictly
-                # collision-free in nested corridors while capping E_obs near 1.35!)
+                # Total energy margin + saturating contact-wall margin synced to cfg.margin
+                obs_margin = max(0.5, cfg.margin - 0.05)
                 hinge_tot = F.relu(cfg.margin + e_clean.unsqueeze(1) - e_invalid).square()
-                hinge_obs = F.relu(1.20 + obs_clean.unsqueeze(1) - obs_invalid).square()
+                hinge_obs = F.relu(obs_margin + obs_clean.unsqueeze(1) - obs_invalid).square()
                 loss_margin = (
                     ((hinge_tot + 1.5 * hinge_obs) * vm_f).sum() / vm_f.sum().clamp(min=1.0)
                     + 1.5 * obs_clean.square().mean()
