@@ -628,7 +628,12 @@ def run_config_pipeline(
                 seed=e_seed,
                 use_cuda_graphs=(dev.type == "cuda"),
                 config_sha256=cfg.config_sha256,
-                loss_cfg=EqMLossConfig(),
+                loss_cfg=EqMLossConfig(
+                    eqm_scale=cfg.energy_eqm_scale,
+                    contrastive_weight=cfg.energy_contrastive_weight,
+                    margin_weight=cfg.energy_margin_weight,
+                    margin=cfg.energy_margin,
+                ),
             ),
             device=dev,
             checkpoint_dir=ckpt_dir / f"energy_s{e_seed}",
@@ -813,14 +818,16 @@ def run_config_pipeline(
             "checkpoint_sha256": hashlib.sha256(barrier_ckpt.read_bytes()).hexdigest(),
         }
     else:
-        cf_indices = _stratified_scene_indices(train_ds.scenes, min(len(train_ds.scenes), 9 if is_smoke else 64))
+        cf_pool_n = 9 if is_smoke else (256 if cfg.preset == "dev" else 640)
+        cf_target_n = 6 if is_smoke else (128 if cfg.preset == "dev" else 320)
+        cf_indices = _stratified_scene_indices(train_ds.scenes, min(len(train_ds.scenes), cf_pool_n))
         cf_scenes = [train_ds.scenes[i] for i in cf_indices]
         cf_samples = collect_counterfactual_interventions(
             ema_eval,
             cf_scenes,
             k_waypoints=cfg.waypoints,
             cfg=solver_cfg,
-            max_samples=6 if is_smoke else min(48, max(12, len(train_ds.scenes) // 3)),
+            max_samples=min(cf_target_n, max(12 if not is_smoke else 6, len(train_ds.scenes) // 2)),
             stagnation_steps=20 if is_smoke else 45,
             rollout_steps=16 if is_smoke else 32,
             seed=cfg.seed + 3000,

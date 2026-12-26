@@ -16,13 +16,13 @@ from neural_metadynamics.model.energy_transformer import EnergyTransformer
 
 @dataclass(frozen=True, slots=True)
 class EqMLossConfig:
-    """Nested EqM + EMS-contrastive + clean-margin loss weights."""
+    """Nested Constrained EqM + EMS-contrastive + boundary-margin loss weights."""
 
     eqm_scale: float = 1.0
-    contrastive_weight: float = 0.10
+    contrastive_weight: float = 0.25
     contrastive_temperature: float = 1.0
-    margin_weight: float = 0.05
-    margin: float = 0.25
+    margin_weight: float = 0.40
+    margin: float = 3.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,11 +69,17 @@ def compute_eqm_ems_loss(
         # Encode scene obstacles & per-block K/V ONCE (graph stays attached during training!)
         ctx = model.encode_scene(obs_f, obstacle_mask)
 
+        # Decoupled Constrained EqM: supervise smooth conformational score on `e_traj` so EqM
+        # NEVER flattens the learned neural obstacle wall `e_obs` inside obstacles!
         z_gamma = torch.lerp(clean_f, eps, gamma).detach().requires_grad_(True)
-        e_pos = model.energy_from_context(ctx, z_gamma.unsqueeze(1))[:, 0]
-        grad_z = torch.autograd.grad(e_pos.sum(), z_gamma, create_graph=create_graph)[0]
+        e_traj_zg, e_obs_zg = model.energy_components_from_context(ctx, z_gamma.unsqueeze(1))
+        e_traj_pos = e_traj_zg[:, 0]
+        e_pos = e_traj_pos + e_obs_zg[:, 0]
+        grad_z = torch.autograd.grad(e_traj_pos.sum(), z_gamma, create_graph=create_graph)[0]
         target = cfg.eqm_scale * gamma * (eps - clean_f)
         loss_eqm = (grad_z - target).square().mean()
+
+        has_neg = negative_z is not None and negative_z.numel() > 0 and negative_z.shape[1] > 0
 
         zero = torch.zeros((), device=clean_f.device, dtype=target_dtype)
         loss_cl = zero
@@ -82,7 +88,6 @@ def compute_eqm_ems_loss(
         neg_e_mean = zero
         neg_rank_rate = zero
 
-        has_neg = negative_z is not None and negative_z.numel() > 0 and negative_z.shape[1] > 0
         need_cl = has_neg and cfg.contrastive_weight > 0.0
         need_mg = has_neg and cfg.margin_weight > 0.0
 
@@ -111,11 +116,13 @@ def compute_eqm_ems_loss(
 
             aux_all = torch.cat(aux_parts, dim=1)
             if create_graph:
-                e_aux = model.energy_from_context(ctx, aux_all)
+                e_aux_traj, e_aux_obs = model.energy_components_from_context(ctx, aux_all)
             else:
                 with torch.no_grad():
-                    e_aux = model.energy_from_context(ctx, aux_all)
+                    e_aux_traj, e_aux_obs = model.energy_components_from_context(ctx, aux_all)
+            e_aux = e_aux_traj + e_aux_obs
             parts_out = e_aux.split(splits, dim=1)
+            obs_parts_out = e_aux_obs.split(splits, dim=1)
             cursor = 0
             if need_cl:
                 e_neg = parts_out[cursor]
@@ -136,9 +143,17 @@ def compute_eqm_ems_loss(
             if need_mg:
                 e_clean = parts_out[cursor][:, 0]
                 e_invalid = parts_out[cursor + 1]
+                obs_clean = obs_parts_out[cursor][:, 0]
+                obs_invalid = obs_parts_out[cursor + 1]
                 vm_f = v_mask.to(dtype=target_dtype)
-                hinge = F.relu(cfg.margin + e_clean.unsqueeze(1) - e_invalid).square()
-                loss_margin = (hinge * vm_f).sum() / vm_f.sum().clamp(min=1.0)
+                # Total energy margin + direct compositional obstacle-wall margin (keeps valid
+                # paths strictly near-zero wall energy while pushing every collision >= margin!)
+                hinge_tot = F.relu(cfg.margin + e_clean.unsqueeze(1) - e_invalid).square()
+                hinge_obs = F.relu(cfg.margin + obs_clean.unsqueeze(1) - obs_invalid).square()
+                loss_margin = (
+                    ((hinge_tot + 0.5 * hinge_obs) * vm_f).sum() / vm_f.sum().clamp(min=1.0)
+                    + 0.25 * obs_clean.square().mean()
+                )
                 denom = vm_f.sum().clamp(min=1.0)
                 pos_e_mean = e_clean.detach().mean()
                 neg_e_mean = (e_invalid.detach() * vm_f).sum() / denom

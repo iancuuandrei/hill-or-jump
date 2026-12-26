@@ -44,6 +44,10 @@ class ExperimentConfig:
     energy_checkpoint_every: int
     energy_lr: float
     energy_ema: float
+    energy_eqm_scale: float
+    energy_contrastive_weight: float
+    energy_margin_weight: float
+    energy_margin: float
     energy_negatives: int
     energy_seeds: tuple[int, ...]
     # Benchmark & cloning
@@ -159,6 +163,10 @@ def load_experiment_config(path: Path) -> ExperimentConfig:
         energy_checkpoint_every=ckpt_every,
         energy_lr=float(en.get("lr", 2e-4)),
         energy_ema=float(en.get("ema", 0.999)),
+        energy_eqm_scale=float(en.get("eqm_lambda", 1.0)),
+        energy_contrastive_weight=float(en.get("contrastive_beta", 0.25)),
+        energy_margin_weight=float(en.get("margin_weight", 0.40)),
+        energy_margin=float(en.get("margin", 3.0)),
         energy_negatives=int(en.get("negatives", 4)),
         energy_seeds=tuple(int(s) for s in en.get("seeds", [11])),
         methods=methods,

@@ -466,3 +466,69 @@ def test_round5_verdict_guard_and_round_robin_interleaving() -> None:
     )
     assert verdict["cloning_hypotheses"]["learned_eqm"]["H1_keep_vs_erase"]["supported"] is False
     assert verdict["H2_nonlocal_probing"]["learned_eqm"]["supported"] is False
+
+
+def test_batched_vs_sequential_ems_gd_exact_parity() -> None:
+    """Batched descent must match sequential solvers.py to FP64 precision (zero double-projection drift)."""
+    from neural_metadynamics.data.generate import generate_scene_panel
+    from neural_metadynamics.inference.batched import run_batched_solver
+    from neural_metadynamics.inference.budget import OracleBudgetCounter
+    from neural_metadynamics.inference.oracle import InstrumentedEnergyOracle
+    from neural_metadynamics.inference.solvers import SolverConfig, run_solver
+    from neural_metadynamics.model import EnergyTransformer
+
+    prev_threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        torch.manual_seed(0)
+        m = EnergyTransformer(width=32, layers=2, heads=4, attention_mode="local_bump", support_radius=0.18).double().eval()
+        scenes = generate_scene_panel(["u_trap", "twins"], 1, split="test", seed=3202, ood=True)
+        cfg = SolverConfig()
+        r_bat = run_batched_solver("ems_gd", scenes, m, max_work=64.0, cfg=cfg, seed=101, device=torch.device("cpu"), batch_size=8)
+        for idx, sc in enumerate(scenes):
+            obs = torch.tensor(sc.to_canonical_obstacles(), dtype=torch.float64).unsqueeze(0)
+            mask = torch.ones((1, sc.obstacles.shape[0]), dtype=torch.bool)
+            _, _, cs = sc.canonical_frame()
+            o = InstrumentedEnergyOracle(m, obs, mask, OracleBudgetCounter(max_work=64.0), canonical_robot_radius=sc.robot_radius * cs)
+            r_seq = run_solver("ems_gd", sc, o, torch.zeros((1, 8, 2), dtype=torch.float64), cfg=cfg, seed=101, max_steps=400)
+            assert r_bat[idx].steps_executed == r_seq.steps_executed
+            assert r_bat[idx].solved == r_seq.solved
+            assert float((r_bat[idx].final_z - r_seq.final_z).abs().max().item()) < 1e-11
+    finally:
+        torch.set_num_threads(prev_threads)
+
+
+def test_decoupled_energy_components_and_barrier_net_residual_prior() -> None:
+    """Verify E_traj + E_obs == E_total, exact FP64 Twins isolation, and BarrierNet -delta_e prior."""
+    from neural_metadynamics.envs import make_geometric_twins_fixture
+    from neural_metadynamics.model import BarrierGeometryNet, EnergyTransformer
+
+    torch.manual_seed(7)
+    m = EnergyTransformer(width=32, layers=2, heads=4, attention_mode="local_bump", support_radius=0.18).double().eval()
+    twin_a, twin_b = make_geometric_twins_fixture()
+    obs_a = torch.tensor(twin_a.to_canonical_obstacles(), dtype=torch.float64).unsqueeze(0)
+    obs_b = torch.tensor(twin_b.to_canonical_obstacles(), dtype=torch.float64).unsqueeze(0)
+    mask = torch.ones((1, 2), dtype=torch.bool)
+    z0 = torch.zeros((1, 8, 2), dtype=torch.float64)
+
+    ctx_a = m.encode_scene(obs_a, mask)
+    ctx_b = m.encode_scene(obs_b, mask)
+    et_a, eo_a = m.energy_components_from_context(ctx_a, z0.unsqueeze(1))
+    et_b, eo_b = m.energy_components_from_context(ctx_b, z0.unsqueeze(1))
+    e_tot_a = m.energy_from_context(ctx_a, z0.unsqueeze(1))
+    assert torch.allclose(et_a + eo_a, e_tot_a, atol=1e-12)
+    assert abs(float(eo_a.item() - eo_b.item())) <= 1e-12
+    assert abs(float(et_a.item() - et_b.item())) <= 1e-12
+    # Near-zero init for local_pair_mlp (prevents random-init shortcut bias)
+    assert float(eo_a.item()) < 0.05
+
+    # BarrierGeometryNet at init must rank the direction/radius with largest energy drop (-delta_e) #1
+    torch.manual_seed(13)
+    bnet = BarrierGeometryNet(num_radii=3, hidden=32, rank=2).eval()
+    rf = torch.zeros((1, 6, 3, 4))
+    rf[0, :, :, 0] = 0.5  # positive barrier everywhere
+    rf[0, 4, 2, 0] = -3.0  # strong energy drop at dir=4, rad=2
+    cs = torch.zeros((1, 6, 6))
+    pred = bnet(rf, cs)
+    assert int(pred.direction_logits[0].argmax().item()) == 4
+    assert int(pred.radius_logits[0, 4].argmax().item()) == 2

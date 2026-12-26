@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch import Tensor
 
 
@@ -76,6 +77,14 @@ class BarrierGeometryNet(nn.Module):
         self.dir_head = nn.Linear(hidden, 1)
         self.rad_head = nn.Linear(hidden, num_radii)
         self.basis_head = nn.Linear(hidden, rank)
+        # Learnable positive residual priors on observed probe energy drop (-delta_e):
+        # strictly permutation-equivariant and O(D)-invariant, anchored at the probe_and_jump policy.
+        self.dir_prior_scale = nn.Parameter(torch.tensor(1.5))
+        self.rad_prior_scale = nn.Parameter(torch.tensor(1.5))
+        nn.init.normal_(self.dir_head.weight, mean=0.0, std=0.02)
+        nn.init.zeros_(self.dir_head.bias)
+        nn.init.normal_(self.rad_head.weight, mean=0.0, std=0.02)
+        nn.init.zeros_(self.rad_head.bias)
         self.global_head = nn.Sequential(
             nn.Linear(hidden * 2 + global_context_dim, hidden),
             nn.SiLU(),
@@ -111,8 +120,20 @@ class BarrierGeometryNet(nn.Module):
         h = h + torch.matmul(attn, v)
         h = h + self.set_mlp1(self.set_ln2(h))
 
-        dir_logits = self.dir_head(h).squeeze(-1)  # [B, M_dir]
-        rad_logits = self.rad_head(h)  # [B, M_dir, R]
+        # Residual over observed probe energy drop (-delta_e = -radial_features[..., 0])
+        # Guarantees BarrierGeometryNet refines rather than destroys nonlocal energy-drop selection.
+        neg_drop = -radial_features[..., 0]  # [B, M_dir, R_in]
+        r_in = neg_drop.shape[-1]
+        dir_prior = neg_drop.max(dim=-1).values  # [B, M_dir]
+        dir_logits = F.softplus(self.dir_prior_scale) * dir_prior + self.dir_head(h).squeeze(-1)  # [B, M_dir]
+        rad_delta = self.rad_head(h)  # [B, M_dir, num_radii]
+        if r_in == self.num_radii:
+            rad_logits = F.softplus(self.rad_prior_scale) * neg_drop + rad_delta
+        else:
+            rad_prior = torch.zeros_like(rad_delta)
+            r_use = min(r_in, self.num_radii)
+            rad_prior[..., :r_use] = neg_drop[..., :r_use]
+            rad_logits = F.softplus(self.rad_prior_scale) * rad_prior + rad_delta
         basis_w = self.basis_head(h)  # [B, M_dir, rank]
         if cand_mask is not None:
             dir_logits = dir_logits.masked_fill(~cand_mask, -1e9)

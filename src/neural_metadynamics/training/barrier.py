@@ -7,6 +7,7 @@ memory across probe candidates under coupled noise) so `neural_metadynamics` and
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 from dataclasses import dataclass, field, replace
@@ -150,9 +151,11 @@ def collect_counterfactual_interventions(
         mask = torch.ones((1, sc.obstacles.shape[0]), dtype=torch.bool, device=dev)
         z0 = torch.zeros((1, k_waypoints, 2), dtype=dtype, device=dev)
 
-        # Run base GD to stagnation on this training scene
+        # Run base GD to stagnation on this training scene (exact canonical robot radius!)
+        _, _, c_scale = sc.canonical_frame()
+        canon_r = sc.robot_radius * c_scale
         b_pre = OracleBudgetCounter(max_work=float(stagnation_steps * 3 + 8))
-        o_pre = InstrumentedEnergyOracle(energy_model, obs, mask, b_pre)
+        o_pre = InstrumentedEnergyOracle(energy_model, obs, mask, b_pre, canonical_robot_radius=canon_r)
         adapter = CoordinateAdapter(
             sc,
             energy_model,
@@ -171,7 +174,7 @@ def collect_counterfactual_interventions(
 
         # Probe from the stalled state
         b_pr = OracleBudgetCounter(max_work=512.0)
-        o_pr = InstrumentedEnergyOracle(energy_model, obs, mask, b_pr)
+        o_pr = InstrumentedEnergyOracle(energy_model, obs, mask, b_pr, canonical_robot_radius=canon_r)
         probes = run_nonlocal_probes(
             o_pr,
             st_pre.z,
@@ -259,7 +262,7 @@ def collect_counterfactual_interventions(
                 target_return_risk=0.0 if best_jump_solved else 1.0,
                 target_width=float(min(0.50, max(0.04, sigma_esc))),
                 target_amp=amp_t,
-                target_jump_frac=0.85 if best_jump_solved else 0.65,
+                target_jump_frac=1.0 if best_jump_solved else 0.72,
             )
         )
     return samples
@@ -285,7 +288,8 @@ def train_barrier_geometry_net(
     dev = device or torch.device("cpu")
     torch.manual_seed(seed)
     net = BarrierGeometryNet(num_radii=num_radii, hidden=hidden, rank=rank).to(dev).float()
-    opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=1e-3)
+    opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=3e-3)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs), eta_min=lr * 0.1)
 
     max_m = max(int(s.radial_features.shape[0]) for s in samples)
     n_all = len(samples)
@@ -314,47 +318,60 @@ def train_barrier_geometry_net(
     val_n = max(1, n_all // 5) if n_all >= 5 else 0
     val_idx = perm[:val_n]
     tr_idx = perm[val_n:]
-    tr_t = torch.tensor(tr_idx, device=dev, dtype=torch.long)
 
-    rf, cs, cm, gc = rf_all[tr_t], cs_all[tr_t], cm_all[tr_t], gc_all[tr_t]
-    y_dir, y_rad, y_wb, y_sol = yd_all[tr_t], yr_all[tr_t], yw_all[tr_t], ys_all[tr_t]
-    y_ret, y_wid, y_amp, y_jf = yret_all[tr_t], ywid_all[tr_t], yamp_all[tr_t], yjf_all[tr_t]
-    n_s = len(tr_idx)
-
-    final_loss = 0.0
-    loss_curve: list[float] = []
-    for _ in range(epochs):
-        net.train()
-        opt.zero_grad(set_to_none=True)
-        pred = net(rf, cs, global_context=gc, cand_mask=cm)
-        l_dir = F.cross_entropy(pred.direction_logits, y_dir)
-        chosen_r_logits = pred.radius_logits[torch.arange(n_s, device=dev), y_dir]
-        l_rad = F.cross_entropy(chosen_r_logits, y_rad)
-        l_write = F.binary_cross_entropy_with_logits(pred.write_logit, y_wb)
-        l_sol = F.binary_cross_entropy_with_logits(pred.success_logit, y_sol)
-        l_ret = F.binary_cross_entropy_with_logits(pred.return_risk_logit, y_ret)
-        target_basis = F.one_hot(y_dir, num_classes=max_m).float()
+    def _compute_loss(idxs: list[int]) -> Tensor:
+        it = torch.tensor(idxs, device=dev, dtype=torch.long)
+        n_loc = len(idxs)
+        pred = net(rf_all[it], cs_all[it], global_context=gc_all[it], cand_mask=cm_all[it])
+        l_dir = F.cross_entropy(pred.direction_logits, yd_all[it])
+        chosen_r_logits = pred.radius_logits[torch.arange(n_loc, device=dev), yd_all[it]]
+        l_rad = F.cross_entropy(chosen_r_logits, yr_all[it])
+        l_write = F.binary_cross_entropy_with_logits(pred.write_logit, yw_all[it])
+        l_sol = F.binary_cross_entropy_with_logits(pred.success_logit, ys_all[it])
+        l_ret = F.binary_cross_entropy_with_logits(pred.return_risk_logit, yret_all[it])
+        target_basis = F.one_hot(yd_all[it], num_classes=max_m).float()
         l_basis = (pred.basis_weights[:, :, 0] - target_basis).square().mean()
         if pred.basis_weights.shape[2] > 1:
             l_basis = l_basis + 0.25 * (pred.basis_weights[:, :, 1:].square().mean())
-        y_life = torch.where(y_wb > 0.5, torch.full_like(y_wb, 48.0), torch.full_like(y_wb, 16.0))
+        y_life = torch.where(yw_all[it] > 0.5, torch.full_like(yw_all[it], 48.0), torch.full_like(yw_all[it], 16.0))
         l_life = ((pred.lifetime - y_life) / 48.0).square().mean()
-        l_wid = (pred.widths[:, 0] - y_wid).square().mean()
+        l_wid = (pred.widths[:, 0] - ywid_all[it]).square().mean()
         if pred.widths.shape[1] > 1:
-            l_wid = l_wid + 0.25 * (pred.widths[:, 1:] - y_wid.unsqueeze(-1) * 1.5).square().mean()
+            l_wid = l_wid + 0.25 * (pred.widths[:, 1:] - ywid_all[it].unsqueeze(-1) * 1.5).square().mean()
         l_geom = (
             l_wid
-            + 0.25 * (pred.amplitude - y_amp).square().mean()
-            + (pred.jump_fraction - y_jf).square().mean()
+            + 0.25 * (pred.amplitude - yamp_all[it]).square().mean()
+            + (pred.jump_fraction - yjf_all[it]).square().mean()
             + 0.5 * l_basis
             + 0.25 * l_life
         )
-        loss = l_dir + l_rad + 0.5 * l_write + 0.5 * l_sol + 0.5 * l_ret + 0.25 * l_geom
+        loss_t: Tensor = l_dir + l_rad + 0.5 * l_write + 0.5 * l_sol + 0.5 * l_ret + 0.25 * l_geom
+        return loss_t
+
+    final_loss = 0.0
+    loss_curve: list[float] = []
+    best_val_loss = float("inf")
+    best_state: dict[str, Tensor] | None = None
+    for _ in range(epochs):
+        net.train()
+        opt.zero_grad(set_to_none=True)
+        loss = _compute_loss(tr_idx)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step()
+        sched.step()
         final_loss = float(loss.detach().item())
         loss_curve.append(final_loss)
+        if val_idx:
+            net.eval()
+            with torch.no_grad():
+                vl = float(_compute_loss(val_idx).item())
+            if vl < best_val_loss:
+                best_val_loss = vl
+                best_state = copy.deepcopy(net.state_dict())
+
+    if best_state is not None:
+        net.load_state_dict(best_state)
 
     def _eval_split(idxs: list[int]) -> tuple[float, float, float, float, float, float]:
         it = torch.tensor(idxs, device=dev, dtype=torch.long)

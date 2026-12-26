@@ -33,7 +33,9 @@ energy:
   updates: 10000
   lr: 0.0003
   eqm_lambda: 1.0
-  contrastive_beta: 0.1
+  contrastive_beta: 0.25
+  margin_weight: 0.40
+  margin: 3.0
   negatives: 4
   max_grad_norm: 1.0
   ema: 0.999
@@ -68,7 +70,9 @@ benchmark:
     - evolved_nmd
   budgets: [oracle, wall]
   oracle_calls: 256
-  wall_ms: 150
+  wall_budget: calibrated
+  wall_reference_gd_steps: 96
+  wall_calibration_roots: 12
   search_seeds: [101]
   lanczos_steps: 4
   probe_radii: [0.20, 0.50, 0.95]

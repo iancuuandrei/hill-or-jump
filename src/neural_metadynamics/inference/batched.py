@@ -10,6 +10,7 @@ Eliminates sequential batch=1 GPU launch overhead while maintaining:
 from __future__ import annotations
 
 import math
+import time
 
 import numpy as np
 import torch
@@ -179,12 +180,13 @@ def _run_vectorized_descent_chunk(
     bsz = len(scenes)
     dtype = model.energy_head.weight.dtype
     max_obs = max((sc.obstacles.shape[0] for sc in scenes), default=1)
-    obs_np = np.zeros((bsz, max_obs, 5), dtype=np.float32)
+    obs_np_dtype = np.float64 if dtype == torch.float64 else np.float32
+    obs_np = np.zeros((bsz, max_obs, 5), dtype=obs_np_dtype)
     mask_np = np.zeros((bsz, max_obs), dtype=np.bool_)
     for i, sc in enumerate(scenes):
         c_obs = sc.to_canonical_obstacles()
         n = c_obs.shape[0]
-        obs_np[i, :n] = c_obs.astype(np.float32)
+        obs_np[i, :n] = c_obs.astype(obs_np_dtype)
         mask_np[i, :n] = True
 
     obs_t = torch.from_numpy(obs_np).to(device=device, dtype=dtype)
@@ -192,6 +194,7 @@ def _run_vectorized_descent_chunk(
     with torch.no_grad():
         full_ctx = model.encode_scene(obs_t, mask_t)
 
+    t_chunk_start = time.perf_counter_ns()
     budgets = [OracleBudgetCounter(max_work=max_work, max_wall_s=max_wall_s) for _ in range(bsz)]
     gens = [
         torch.Generator(device=device).manual_seed(int(mix_seed(seed, (sc.scene_group_id << 16) ^ sc.scene_id) & 0x7FFFFFFF))
@@ -213,6 +216,7 @@ def _run_vectorized_descent_chunk(
     steps_since_int = [0] * bsz
     restarts_used = [0] * bsz
     hist_ring: list[list[Tensor]] = [[z[i : i + 1].detach().clone()] for i in range(bsz)]
+    hist_e_ring: list[list[float]] = [[] for _ in range(bsz)]
 
     # Initial batched verification
     st0, mc0 = _batch_verify_canonical(scenes, z, list(range(bsz)), cfg.clearance_eps)
@@ -233,6 +237,8 @@ def _run_vectorized_descent_chunk(
         idx_t = torch.tensor(active, device=device, dtype=torch.long)
         sub_ctx = type(full_ctx)(
             obs_anchors=full_ctx.obs_anchors[idx_t],
+            obs_a=full_ctx.obs_a[idx_t],
+            obs_b=full_ctx.obs_b[idx_t],
             obs_radii=full_ctx.obs_radii[idx_t],
             obs_mask=full_ctx.obs_mask[idx_t],
             block_k=tuple(k[idx_t] for k in full_ctx.block_k),
@@ -257,24 +263,36 @@ def _run_vectorized_descent_chunk(
 
         for row, i in enumerate(active):
             budgets[i].charge(energy=1, gradient=1, joint_eg=1, strict=False)
-            last_e[i] = float(e_cpu[row])
+            e_i = float(e_cpu[row])
+            last_e[i] = e_i
+            hist_e_ring[i].append(e_i)
+            if len(hist_e_ring[i]) > 2 * cfg.stagnation_window + 4:
+                hist_e_ring[i].pop(0)
             g_i = g_act[row : row + 1]
             g_nrm = float(g_i.norm().item())
+            w_s = cfg.stagnation_window
+            osc_stag = False
+            if len(hist_e_ring[i]) >= 2 * w_s:
+                p_min = min(hist_e_ring[i][-2 * w_s : -w_s])
+                c_min = min(hist_e_ring[i][-w_s:])
+                if (p_min - c_min) / max(1.0, abs(p_min)) < cfg.stagnation_energy_rel:
+                    osc_stag = True
             # Check stagnation for restarts / heavy-ball kick
             intervened = False
-            if arm == "ems_restarts" and restarts_used[i] < cfg.max_restarts and steps_since_int[i] >= cfg.restart_stagnation_steps and len(hist_ring[i]) >= cfg.stagnation_window:
-                disp = float((hist_ring[i][-1] - hist_ring[i][-cfg.stagnation_window]).norm().item())
-                if disp < cfg.stagnation_disp_tol:
-                    z[i : i + 1] = project_residual(0.55 * torch.randn((1, k_waypoints, 2), device=device, dtype=dtype, generator=gens[i]), bound=cfg.residual_bound)
+            if arm == "ems_restarts" and restarts_used[i] < cfg.max_restarts and steps_since_int[i] >= cfg.restart_stagnation_steps and len(hist_ring[i]) >= w_s:
+                disp = float((hist_ring[i][-1] - hist_ring[i][-w_s]).norm().item())
+                if disp < cfg.stagnation_disp_tol or (osc_stag and steps_since_int[i] >= max(cfg.restart_stagnation_steps, 2 * w_s)):
+                    z[i : i + 1] = 0.55 * torch.randn((1, k_waypoints, 2), device=device, dtype=dtype, generator=gens[i])
                     mom[i].zero_()
                     restarts_used[i] += 1
                     interventions[i] += 1
                     steps_since_int[i] = 0
                     hist_ring[i] = []
+                    hist_e_ring[i] = []
                     intervened = True
-            elif arm == "event_triggered_heavy_ball" and steps_since_int[i] >= cfg.intervention_cooldown and len(hist_ring[i]) >= cfg.stagnation_window:
-                disp = float((hist_ring[i][-1] - hist_ring[i][-cfg.stagnation_window]).norm().item())
-                if disp < cfg.stagnation_disp_tol:
+            elif arm == "event_triggered_heavy_ball" and steps_since_int[i] >= cfg.intervention_cooldown and len(hist_ring[i]) >= w_s:
+                disp = float((hist_ring[i][-1] - hist_ring[i][-w_s]).norm().item())
+                if disp < cfg.stagnation_disp_tol or (osc_stag and steps_since_int[i] >= max(cfg.intervention_cooldown, 2 * w_s)):
                     kd = torch.randn((1, k_waypoints, 2), device=device, dtype=dtype, generator=gens[i])
                     if g_nrm > 1e-6:
                         gu = g_i / g_nrm
@@ -288,7 +306,7 @@ def _run_vectorized_descent_chunk(
                     sv = cfg.step_size * g_i
                     sn = sv.norm().clamp(min=1e-12)
                     sv = sv * torch.clamp(cfg.max_step_norm / sn, max=1.0)
-                    nz = project_residual(z[i : i + 1] + cfg.nag_momentum * mom[i : i + 1] - sv, bound=cfg.residual_bound)
+                    nz = z[i : i + 1] + cfg.nag_momentum * mom[i : i + 1] - sv
                     mom[i : i + 1] = nz - z[i : i + 1]
                     z[i : i + 1] = nz
                 elif arm == "event_triggered_heavy_ball":
@@ -298,7 +316,7 @@ def _run_vectorized_descent_chunk(
                     mom[i : i + 1] = (1.0 - eta * cfg.hb_damping) * mom[i : i + 1] - eta * gc
                     dm = eta * mom[i : i + 1]
                     dn = dm.norm().clamp(min=1e-12)
-                    z[i : i + 1] = project_residual(z[i : i + 1] + dm * torch.clamp(cfg.max_step_norm / dn, max=1.0), bound=cfg.residual_bound)
+                    z[i : i + 1] = z[i : i + 1] + dm * torch.clamp(cfg.max_step_norm / dn, max=1.0)
                 else:
                     frac = min(1.0, budgets[i].current_work() / max(1.0, max_work))
                     temp = 0.0 if arm == "ems_gd" else cfg.ula_temp_start * ((cfg.ula_temp_end / max(cfg.ula_temp_start, 1e-8)) ** frac)
@@ -310,7 +328,7 @@ def _run_vectorized_descent_chunk(
                     sv = cfg.step_size * g_i
                     sn = sv.norm().clamp(min=1e-12)
                     sv = sv * torch.clamp(cfg.max_step_norm / sn, max=1.0)
-                    z[i : i + 1] = project_residual(z[i : i + 1] - sv + noise, bound=cfg.residual_bound)
+                    z[i : i + 1] = z[i : i + 1] - sv + noise
 
             budgets[i].charge(projection=1, strict=False)
             steps_done[i] += 1
@@ -338,23 +356,33 @@ def _run_vectorized_descent_chunk(
             z[i : i + 1] = z_proj[row : row + 1]
             hist_ring[i][-1] = z_proj[row : row + 1].detach().clone()
 
-        # Single batched C++20 verification call for all active scenes!
-        st_v, mc_v = _batch_verify_canonical(scenes, z, active, cfg.clearance_eps)
-        for row, i in enumerate(active):
-            budgets[i].charge(verifier=1, strict=False)
-            cl_i = float(mc_v[row])
-            last_cl[i] = cl_i
-            if cl_i > best_cl[i]:
-                best_cl[i] = cl_i
-                best_z[i] = z[i].detach().clone()
-            if int(st_v[row]) == 1 and not budgets[i].is_wall_expired():
-                solved[i] = True
-                first_step[i] = steps_done[i]
-                first_work[i] = budgets[i].current_work()
-                first_wall[i] = budgets[i].elapsed_ns()
+        # Single batched C++20 verification call matching solvers.py verify_every cadence!
+        verify_idx = [
+            i for i in active
+            if (steps_done[i] % cfg.verify_every == 0) or (steps_since_int[i] == 1 and interventions[i] > 0)
+        ]
+        if verify_idx:
+            st_v, mc_v = _batch_verify_canonical(scenes, z, verify_idx, cfg.clearance_eps)
+            for row, i in enumerate(verify_idx):
+                budgets[i].charge(verifier=1, strict=False)
+                cl_i = float(mc_v[row])
+                last_cl[i] = cl_i
+                if cl_i > best_cl[i]:
+                    best_cl[i] = cl_i
+                    best_z[i] = z[i].detach().clone()
+                if int(st_v[row]) == 1 and not budgets[i].is_wall_expired():
+                    solved[i] = True
+                    first_step[i] = steps_done[i]
+                    first_work[i] = budgets[i].current_work()
+                    first_wall[i] = budgets[i].elapsed_ns()
 
     with torch.no_grad():
         e_fin = model.energy_from_context(full_ctx, z.unsqueeze(1))[:, 0].cpu().tolist()
+
+    # Record amortized per-scene throughput wall time (Budget A only; Budget B runs sequential batch=1)
+    amortized_ns = max(1, (time.perf_counter_ns() - t_chunk_start) // max(1, bsz))
+    for i in range(bsz):
+        budgets[i].ledger.wall_ns = amortized_ns
 
     return [
         SolverRunResult(

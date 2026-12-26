@@ -50,7 +50,9 @@ energy:
   lr: 0.0002
   weight_decay: 0.01
   eqm_lambda: 1.0
-  contrastive_beta: 0.1
+  contrastive_beta: 0.25
+  margin_weight: 0.40
+  margin: 3.0
   negatives: 4
   max_grad_norm: 1.0
   ema: 0.999

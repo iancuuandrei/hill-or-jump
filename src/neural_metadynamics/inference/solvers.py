@@ -474,6 +474,13 @@ def _is_stagnated(state: SolverState, grad_rms: float, cfg: SolverConfig) -> boo
     disp = float((state.hist_z[-1] - state.hist_z[-(w + 1)]).norm().item())
     if disp < cfg.stagnation_disp_tol:
         return True
+    # Detect steep-wall limit-cycle oscillations where best energy fails to improve over 2*w steps
+    if state.steps_since_int >= max(cooldown, 2 * w) and len(state.hist_e) >= 2 * w:
+        prev_min = min(state.hist_e[-2 * w : -w])
+        curr_min = min(state.hist_e[-w:])
+        rel_osc_drop = (prev_min - curr_min) / max(1.0, abs(prev_min))
+        if rel_osc_drop < cfg.stagnation_energy_rel:
+            return True
     if len(state.hist_e) >= w + 1:
         e_old = state.hist_e[-(w + 1)]
         e_now = state.hist_e[-1]
@@ -559,7 +566,7 @@ def step_solver_once(
     e_val = float(e_t[0].item())
     state.last_e = e_val
     state.hist_e.append(e_val)
-    if len(state.hist_e) > cfg.stagnation_window + 3:
+    if len(state.hist_e) > 2 * cfg.stagnation_window + 4:
         state.hist_e.pop(0)
 
     g_tot = g_e.clone()
@@ -761,6 +768,15 @@ def step_solver_once(
 
                     if arm in ("neural_metadynamics", "learned_probe_and_jump"):
                         assert barrier_net is not None
+                        delta_e = eff_e - base_eff_e
+                        rf_in = probes.radial_features.clone()
+                        rf_in[0, :, :, 0] = delta_e
+                        cs_in = probes.candidate_scalars.clone()
+                        cs_in[0, :, 2] = delta_e.max(dim=-1).values
+                        cs_in[0, :, 3] = delta_e[:, -1]
+                        min_drop_eff, best_r_eff = delta_e.min(dim=-1)
+                        cs_in[0, :, 4] = min_drop_eff
+                        cs_in[0, :, 5] = probes.radii[best_r_eff]
                         g_ctx = torch.tensor(
                             [[
                                 rem_frac,
@@ -773,8 +789,8 @@ def step_solver_once(
                         )
                         with torch.no_grad():
                             pred = barrier_net(
-                                probes.radial_features,
-                                probes.candidate_scalars,
+                                rf_in,
+                                cs_in,
                                 global_context=g_ctx,
                                 cand_mask=probes.candidate_mask,
                             )
@@ -804,7 +820,10 @@ def step_solver_once(
                                 state.peak_mem = max(state.peak_mem, len(state.mem_bank.records))
                                 state.last_deposited = True
                                 state.last_deposited_record = dep_rec
-                        state.z = adapter.project((1.0 - jump_frac) * state.z + jump_frac * target_z)
+                        if jump_frac >= 0.90 and float(delta_e[best_d, best_r].item()) < -1e-4:
+                            state.z = target_z.clone()
+                        else:
+                            state.z = adapter.project((1.0 - jump_frac) * state.z + jump_frac * target_z)
                     else:
                         delta_e = eff_e - base_eff_e
                         score = -delta_e
