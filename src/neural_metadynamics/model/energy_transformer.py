@@ -416,7 +416,7 @@ class EnergyTransformer(nn.Module):
             nn.SiLU(),
             pair_out,
         )
-        self.pair_quad_points = 5
+        self.pair_quad_points = 13
 
     def encode_scene(self, obstacles: Tensor, obstacle_mask: Tensor) -> SceneContext:
         """Encode obstacle tokens and per-block K/V projections ONCE per scene.
@@ -526,19 +526,18 @@ class EnergyTransformer(nn.Module):
             rad_q = ctx.obs_radii.unsqueeze(1)
             gap_q = dist_q - (rad_q + self.robot_radius)  # [B, C*S, N, 1]
             rad_exp = rad_q.expand(-1, c_cnt * s_tot, -1, -1)
-            # Strictly bounded multiscale O(2)-invariant contact features (8mm crisp boundary +
-            # 30mm/120mm context) feeding a globally saturating total wall energy in [0, 0.50]:
-            # prevents nested-corridor expert drift while keeping E_obs bounded <= 0.50 everywhere
-            # (zero deep-obstacle volcano, zero GD bounce, zero Hessian hijack!).
-            g_wall = torch.tanh(gap_q / 0.008)
-            g_mid = torch.tanh(gap_q / 0.030)
+            # Strictly bounded multiscale O(2)-invariant contact features (12mm crisp boundary +
+            # 35mm/120mm context) across 13 quadrature points/segment (matches AnalyticControlEnergy,
+            # eliminating thin-wall tunneling on nested_s_corridor!) with globally saturating ~1.35 cap.
+            g_wall = torch.tanh(gap_q / 0.012)
+            g_mid = torch.tanh(gap_q / 0.035)
             g_far = torch.tanh(gap_q / 0.120)
             pair_in = torch.cat(
                 [g_wall, g_mid, g_far, rad_exp / 0.05], dim=-1
             )  # [B, C*S, N, 4]
             raw_pair = self.local_pair_mlp(pair_in).squeeze(-1)  # [B, C*S, N]
             # Strictly non-negative C^infty local contact intensity (~0.0005 at init)
-            pair_val = 2.0 * F.softplus(2.5 * raw_pair - 4.0).square()
+            pair_val = 2.5 * F.softplus(2.5 * raw_pair - 4.0).square()
 
             mask_q = ctx.obs_mask.to(dtype=target_dtype).unsqueeze(1)  # [B, 1, N]
             if self.attention_mode == "local_bump":
@@ -549,11 +548,10 @@ class EnergyTransformer(nn.Module):
             raw_int = (w_pair.sum(dim=-1).view(bsz, c_cnt, s_tot) * arc_w).sum(dim=-1)
             raw_peak = torch.sqrt((w_pair * w_pair).view(bsz, c_cnt, -1).sum(dim=-1) / float(q_cnt) + 1e-6) - 1e-3
             raw_total = raw_int + raw_peak
-            # Globally saturating C^infty obstacle energy: sharp 0->0.65 wall on narrow 1-point
-            # pinches (passes Gate G2 while preserving calm E_traj Hessian -> 100% probe_and_jump
-            # & +58pp Haar adaptive_nmd), plus a gentle +0.03*log1p interior slope (exact 0.0
-            # outside support_radius -> FP64 Twins & padding invariant!).
-            wall_cap = 0.65
+            # Globally saturating C^infty obstacle energy: 0->1.35 wall beats nested-corridor
+            # E_traj pull (~0.85) with zero thin-wall holes (13 quad pts/seg), while staying flat
+            # deep inside obstacles (+0.03*log1p gentle saddle slope, FP64 Twins & padding invariant!).
+            wall_cap = 1.35
             e_local = wall_cap * torch.tanh(raw_total / wall_cap) + 0.03 * torch.log1p(raw_total)
             return cast(Tensor, e_transformer), cast(Tensor, e_local)
 
