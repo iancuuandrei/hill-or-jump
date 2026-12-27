@@ -10,7 +10,10 @@ Eliminates sequential batch=1 GPU launch overhead while maintaining:
 from __future__ import annotations
 
 import math
+import multiprocessing
 import time
+from concurrent.futures import ProcessPoolExecutor
+from typing import Any
 
 import numpy as np
 import torch
@@ -100,6 +103,70 @@ def _batch_verify_canonical(
     return st, mc
 
 
+_SOLVER_WORKER_STATE: dict[str, Any] = {}
+
+
+def _solver_worker_init(
+    model_cpu: nn.Module,
+    barrier_net_cpu: BarrierGeometryNet | None,
+    arm_c: str,
+    k_waypoints: int,
+    max_work: float,
+    max_steps: int,
+    cfg: SolverConfig,
+    seed: int,
+) -> None:
+    torch.set_num_threads(1)
+    model_cpu.eval()
+    if barrier_net_cpu is not None:
+        barrier_net_cpu.eval()
+    _SOLVER_WORKER_STATE.clear()
+    _SOLVER_WORKER_STATE.update(
+        {
+            "model": model_cpu,
+            "barrier_net": barrier_net_cpu,
+            "arm": arm_c,
+            "k_waypoints": k_waypoints,
+            "max_work": max_work,
+            "max_steps": max_steps,
+            "cfg": cfg,
+            "seed": seed,
+            "dtype": next((p.dtype for p in model_cpu.parameters() if p.is_floating_point()), torch.float32),
+        }
+    )
+
+
+def _solver_worker_chunk(chunk_scenes: list[Scene2D]) -> list[SolverRunResult]:
+    st = _SOLVER_WORKER_STATE
+    model: nn.Module = st["model"]
+    barrier_net: BarrierGeometryNet | None = st["barrier_net"]
+    arm_c: str = st["arm"]
+    k_waypoints: int = st["k_waypoints"]
+    max_work: float = st["max_work"]
+    max_steps: int = st["max_steps"]
+    cfg: SolverConfig = st["cfg"]
+    seed: int = st["seed"]
+    dtype: torch.dtype = st["dtype"]
+    cpu_dev = torch.device("cpu")
+    out: list[SolverRunResult] = []
+    for sc in chunk_scenes:
+        obs = torch.tensor(sc.to_canonical_obstacles(), dtype=dtype, device=cpu_dev).unsqueeze(0)
+        mask = torch.ones((1, sc.obstacles.shape[0]), dtype=torch.bool, device=cpu_dev)
+        budget = OracleBudgetCounter(max_work=max_work, max_wall_s=None)
+        _, _, c_scale = sc.canonical_frame()
+        oracle = InstrumentedEnergyOracle(
+            model, obs, mask, budget, canonical_robot_radius=sc.robot_radius * c_scale
+        )
+        z0 = torch.zeros((1, k_waypoints, 2), dtype=dtype, device=cpu_dev)
+        sc_seed = int(mix_seed(seed, (sc.scene_group_id << 16) ^ sc.scene_id) & 0x7FFFFFFF)
+        out.append(
+            run_solver(
+                arm_c, sc, oracle, z0, cfg=cfg, barrier_net=barrier_net, seed=sc_seed, max_steps=max_steps
+            )
+        )
+    return out
+
+
 def run_batched_solver(
     arm: str,
     scenes: list[Scene2D],
@@ -114,6 +181,7 @@ def run_batched_solver(
     seed: int = 101,
     device: torch.device | None = None,
     batch_size: int = 64,
+    num_workers: int = 1,
 ) -> list[SolverRunResult]:
     """Run any solver arm across a panel of scenes with batched GPU descent + exact per-scene ledgers.
 
@@ -141,6 +209,26 @@ def run_batched_solver(
                 )
             )
         return results
+
+    # Multi-core CPU parallel path for matched-work runs (NEVER used when max_wall_s is set,
+    # preserving uncontended sequential batch=1 latency on Budget B; bit-identical to num_workers=1!)
+    if max_wall_s is None and num_workers > 1 and dev.type == "cpu" and len(scenes) >= 16:
+        n_w = min(int(num_workers), max(1, len(scenes) // 4))
+        if n_w > 1:
+            chunk_sz = max(2, (len(scenes) + n_w * 4 - 1) // (n_w * 4))
+            chunks = [scenes[i : i + chunk_sz] for i in range(0, len(scenes), chunk_sz)]
+            bnet_cpu = barrier_net.cpu().eval() if barrier_net is not None else None
+            mp_ctx = multiprocessing.get_context("spawn")
+            out_par: list[SolverRunResult] = []
+            with ProcessPoolExecutor(
+                max_workers=n_w,
+                mp_context=mp_ctx,
+                initializer=_solver_worker_init,
+                initargs=(model.cpu().eval(), bnet_cpu, arm_c, k_waypoints, max_work, max_steps, cfg, seed),
+            ) as pool:
+                for chunk_res in pool.map(_solver_worker_chunk, chunks):
+                    out_par.extend(chunk_res)
+            return out_par
 
     # General exact path with cached per-scene SceneContext (zero redundant obstacle encodings!)
     out: list[SolverRunResult] = []

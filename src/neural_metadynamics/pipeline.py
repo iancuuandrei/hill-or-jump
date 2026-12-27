@@ -22,9 +22,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import multiprocessing
 import os
 import subprocess
 import time
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
@@ -85,6 +87,86 @@ FROZEN_BASELINES: tuple[str, ...] = (
     "event_triggered_heavy_ball",
 )
 VECTORIZED_GPU_ARMS: frozenset[str] = frozenset(FROZEN_BASELINES)
+
+_CLONING_WORKER_STATE: dict[str, Any] = {}
+
+
+def _select_gpu_microbatch(batch_size: int, base_micro: int, dev: torch.device) -> int:
+    """Scale microbatch_size safely to attached GPU VRAM (exact divisor of batch_size)."""
+    if dev.type != "cuda" or batch_size <= base_micro:
+        return min(batch_size, base_micro)
+    try:
+        total_gb = torch.cuda.get_device_properties(dev).total_memory / float(1024**3)
+    except Exception:
+        return min(batch_size, base_micro)
+    cap = 256 if total_gb >= 36.0 else (128 if total_gb >= 20.0 else (64 if total_gb >= 14.0 else base_micro))
+    target = min(batch_size, max(base_micro, cap))
+    while target > base_micro and batch_size % target != 0:
+        target -= 1
+    return target
+
+
+def _resolve_cpu_workers(is_smoke: bool) -> int:
+    """Bounded CPU worker count for deterministic parallel Stage 5/6 (1 on smoke or 2-vCPU T4)."""
+    if is_smoke:
+        return 1
+    env_val = os.environ.get("HOJ_CPU_WORKERS")
+    if env_val is not None:
+        return max(1, min(16, int(env_val)))
+    cores = os.cpu_count() or 2
+    if cores <= 2:
+        return 1
+    return min(8, cores - 1)
+
+
+def _cloning_worker_init(
+    eng_mod: torch.nn.Module,
+    barrier_net: BarrierGeometryNet | None,
+    params: dict[str, Any],
+) -> None:
+    torch.set_num_threads(1)
+    eng_mod = eng_mod.cpu().eval()
+    q_mod: torch.nn.Module = (
+        copy.deepcopy(eng_mod).to(device=torch.device("cpu"), dtype=torch.float64).eval()
+        if isinstance(eng_mod, EnergyTransformer)
+        else eng_mod
+    )
+    if barrier_net is not None:
+        barrier_net = barrier_net.cpu().eval()
+    _CLONING_WORKER_STATE.clear()
+    _CLONING_WORKER_STATE.update(
+        {
+            "eng_mod": eng_mod,
+            "q_mod": q_mod,
+            "barrier_net": barrier_net,
+            "params": params,
+        }
+    )
+
+
+def _cloning_worker_run(task: tuple[Any, int]) -> CrucialCloningTrial:
+    sc, trial_seed = task
+    st = _CLONING_WORKER_STATE
+    p = st["params"]
+    return run_crucial_cloning_trial(
+        sc,
+        st["eng_mod"],
+        prefix_arm="heuristic_anisotropic",
+        k_waypoints=p["k_waypoints"],
+        total_work=p["total_work"],
+        min_remaining_work=p["min_remaining_work"],
+        post_work_horizon=p["post_work_horizon"],
+        max_prefix_steps=p["max_prefix_steps"],
+        max_post_steps=p["max_post_steps"],
+        quench_evals=p["quench_evals"],
+        perturbation_requenches=p["perturbation_requenches"],
+        minimum_recoveries=p["minimum_recoveries"],
+        quench_model=st["q_mod"],
+        cfg=p["solver_cfg"],
+        barrier_net=st["barrier_net"],
+        seed=trial_seed,
+        device=torch.device("cpu"),
+    )
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -598,6 +680,14 @@ def run_config_pipeline(
     attn_mode = cast(AttentionMode, cfg.energy_attention_mode)
     seq_dev = torch.device("cpu")
     torch.set_num_threads(1)
+    cpu_workers = _resolve_cpu_workers(is_smoke)
+    eff_microbatch = _select_gpu_microbatch(cfg.energy_batch_size, cfg.energy_microbatch_size, dev)
+    if eff_microbatch != cfg.energy_microbatch_size:
+        print(
+            f"[stage 2/7] Auto-scaled GPU microbatch_size: {cfg.energy_microbatch_size} -> {eff_microbatch} "
+            f"(batch_size={cfg.energy_batch_size}, cpu_workers={cpu_workers})",
+            flush=True,
+        )
 
     model_kwargs: dict[str, Any] = {
         "width": cfg.energy_width,
@@ -623,7 +713,7 @@ def run_config_pipeline(
             cfg=TrainEnergyConfig(
                 steps=cfg.energy_updates,
                 batch_size=cfg.energy_batch_size,
-                microbatch_size=cfg.energy_microbatch_size,
+                microbatch_size=eff_microbatch,
                 lr=cfg.energy_lr,
                 ema_decay=cfg.energy_ema,
                 val_interval=max(25, cfg.energy_updates // 10),
@@ -960,6 +1050,7 @@ def run_config_pipeline(
             barrier_net=barrier_net,
             seed=eval_seed,
             device=run_dev,
+            num_workers=(cpu_workers if (wall_s is None and run_dev.type == "cpu") else 1),
         )
         fams_unique = sorted({str(sc.family) for sc in scenes_panel})
         solved_bool = np.array([r.solved for r in runs], dtype=np.bool_)
@@ -1171,11 +1262,12 @@ def run_config_pipeline(
             wall_s = max(0.020, med_ms / 1000.0)
             cal_source = f"val_ood_median_gd_{cfg.wall_reference_gd_steps}steps"
 
-        wall_panel = (
-            ood_scenes
-            if cfg.confirmatory
-            else [ood_scenes[i] for i in _stratified_scene_indices(ood_scenes, min(len(ood_scenes), 24))]
-        )
+        wall_panel = [
+            ood_scenes[i]
+            for i in _stratified_scene_indices(
+                ood_scenes, min(len(ood_scenes), 128 if cfg.confirmatory else 24)
+            )
+        ]
         w_ana: dict[str, Any] = {}
         w_eqm: dict[str, Any] = {}
         for arm in eval_arms:
@@ -1220,7 +1312,7 @@ def run_config_pipeline(
     # Matched Q=I vs multi-draw Haar O(D) invariance audit (identical coordinate-free policy!)
     haar_audit: dict[str, Any] = {}
     if run_haar_audit:
-        haar_n = min(len(ood_scenes), 6 if is_smoke else (24 if cfg.preset == "dev" else 128 * len(cfg.ood_families)))
+        haar_n = min(len(ood_scenes), 6 if is_smoke else (24 if cfg.preset == "dev" else 192))
         haar_panel = [ood_scenes[i] for i in _stratified_scene_indices(ood_scenes, haar_n)]
         haar_arms: list[str] = [a for a in ("ems_gd", "probe_and_jump", "adaptive_nmd") if a in eval_arms]
         dim_d = cfg.waypoints * 2
@@ -1334,61 +1426,111 @@ def run_config_pipeline(
         seen_crossed_roots: set[tuple[str, int]] = set()
         eligible_count = 0
         shard_prefix = f"clone_{energy_label}_s{seed_tag if seed_tag is not None else 'na'}"
-        batch_size_sh = 4
-        for b_start in range(0, len(scenes_pool), batch_size_sh):
-            if eligible_count >= cfg.cloning_target_forks:
-                break
-            chunk = scenes_pool[b_start : b_start + batch_size_sh]
-            sh_path = stage6_dir / f"{shard_prefix}_b{b_start:05d}.json"
-            chunk_recs: list[dict[str, Any]] | None = None
-            if resume and sh_path.exists():
-                cached = json.loads(sh_path.read_text(encoding="utf-8"))
-                if cached.get("config_sha256") == cfg.config_sha256 and cached.get("model_sha256") == model_sha:
-                    chunk_recs = cached["records"]
-            if chunk_recs is None:
-                chunk_recs = []
-                for offset, sc in enumerate(chunk):
-                    if eligible_count >= cfg.cloning_target_forks:
-                        break
-                    root_key = (str(sc.family), int(sc.scene_group_id))
-                    if root_key in seen_crossed_roots:
-                        continue
-                    tr = run_crucial_cloning_trial(
-                        sc,
-                        eng_mod,
-                        prefix_arm="heuristic_anisotropic",
-                        k_waypoints=cfg.waypoints,
-                        total_work=max(cfg.oracle_work_budget * 2.0, cfg.cloning_min_remaining_work + cfg.cloning_post_work + 128.0),
-                        min_remaining_work=cfg.cloning_min_remaining_work,
-                        post_work_horizon=cfg.cloning_post_work,
-                        max_prefix_steps=45 if is_smoke else 120,
-                        max_post_steps=36 if is_smoke else 120,
-                        quench_evals=cfg.quench_max_calls,
-                        perturbation_requenches=cfg.perturbation_requenches if cfg.confirmatory else 0,
-                        minimum_recoveries=cfg.minimum_recoveries,
-                        quench_model=q_mod,
-                        cfg=solver_cfg,
-                        barrier_net=barrier_net,
-                        seed=seed_base + b_start + offset,
-                        device=seq_dev,
+        batch_size_sh = 4 if is_smoke else 16
+        worker_params: dict[str, Any] = {
+            "k_waypoints": cfg.waypoints,
+            "total_work": max(
+                cfg.oracle_work_budget * 2.0,
+                cfg.cloning_min_remaining_work + cfg.cloning_post_work + 128.0,
+            ),
+            "min_remaining_work": cfg.cloning_min_remaining_work,
+            "post_work_horizon": cfg.cloning_post_work,
+            "max_prefix_steps": 45 if is_smoke else 120,
+            "max_post_steps": 36 if is_smoke else 120,
+            "quench_evals": cfg.quench_max_calls,
+            "perturbation_requenches": cfg.perturbation_requenches if cfg.confirmatory else 0,
+            "minimum_recoveries": cfg.minimum_recoveries,
+            "solver_cfg": solver_cfg,
+        }
+        pool: ProcessPoolExecutor | None = None
+        use_pool = cpu_workers > 1 and not is_smoke
+        try:
+            for sh_idx, b_start in enumerate(range(0, len(scenes_pool), batch_size_sh)):
+                if eligible_count >= cfg.cloning_target_forks:
+                    break
+                chunk = scenes_pool[b_start : b_start + batch_size_sh]
+                sh_path = stage6_dir / f"{shard_prefix}_b{b_start:05d}.json"
+                chunk_recs: list[dict[str, Any]] | None = None
+                if resume and sh_path.exists():
+                    cached = json.loads(sh_path.read_text(encoding="utf-8"))
+                    if cached.get("config_sha256") == cfg.config_sha256 and cached.get("model_sha256") == model_sha:
+                        chunk_recs = cached["records"]
+                if chunk_recs is None:
+                    chunk_recs = []
+                    pending_tasks: list[tuple[int, Any, int]] = []
+                    for offset, sc in enumerate(chunk):
+                        root_key = (str(sc.family), int(sc.scene_group_id))
+                        if root_key in seen_crossed_roots:
+                            continue
+                        pending_tasks.append((offset, sc, seed_base + b_start + offset))
+                    if use_pool and len(pending_tasks) > 1:
+                        if pool is None:
+                            pool = ProcessPoolExecutor(
+                                max_workers=cpu_workers,
+                                mp_context=multiprocessing.get_context("spawn"),
+                                initializer=_cloning_worker_init,
+                                initargs=(
+                                    eng_mod.cpu().eval(),
+                                    barrier_net.cpu().eval() if barrier_net is not None else None,
+                                    worker_params,
+                                ),
+                            )
+                        trials_out = list(pool.map(_cloning_worker_run, [(sc, sd) for _, sc, sd in pending_tasks]))
+                    else:
+                        trials_out = [
+                            run_crucial_cloning_trial(
+                                sc,
+                                eng_mod,
+                                prefix_arm="heuristic_anisotropic",
+                                k_waypoints=worker_params["k_waypoints"],
+                                total_work=worker_params["total_work"],
+                                min_remaining_work=worker_params["min_remaining_work"],
+                                post_work_horizon=worker_params["post_work_horizon"],
+                                max_prefix_steps=worker_params["max_prefix_steps"],
+                                max_post_steps=worker_params["max_post_steps"],
+                                quench_evals=worker_params["quench_evals"],
+                                perturbation_requenches=worker_params["perturbation_requenches"],
+                                minimum_recoveries=worker_params["minimum_recoveries"],
+                                quench_model=q_mod,
+                                cfg=solver_cfg,
+                                barrier_net=barrier_net,
+                                seed=sd,
+                                device=seq_dev,
+                            )
+                            for _, sc, sd in pending_tasks
+                        ]
+                    for (_, sc, _), tr in zip(pending_tasks, trials_out, strict=True):
+                        if eligible_count >= cfg.cloning_target_forks:
+                            break
+                        root_key = (str(sc.family), int(sc.scene_group_id))
+                        if root_key in seen_crossed_roots:
+                            continue
+                        rec = _serialize_cloning_trial(tr, energy_label, seed_tag)
+                        chunk_recs.append(rec)
+                        if tr.reached_crossing:
+                            seen_crossed_roots.add(root_key)
+                            if tr.return_eligible:
+                                eligible_count += 1
+                    _write_json_atomic(
+                        sh_path,
+                        {"config_sha256": cfg.config_sha256, "model_sha256": model_sha, "records": chunk_recs},
                     )
-                    rec = _serialize_cloning_trial(tr, energy_label, seed_tag)
-                    chunk_recs.append(rec)
-                    if tr.reached_crossing:
-                        seen_crossed_roots.add(root_key)
-                        if tr.return_eligible:
-                            eligible_count += 1
-                _write_json_atomic(
-                    sh_path,
-                    {"config_sha256": cfg.config_sha256, "model_sha256": model_sha, "records": chunk_recs},
-                )
-            else:
-                for rec in chunk_recs:
-                    if rec["reached_crossing"]:
-                        seen_crossed_roots.add((str(rec["family"]), int(rec["scene_group_id"])))
-                        if rec["return_eligible"]:
-                            eligible_count += 1
-            records.extend(chunk_recs)
+                    if (sh_idx + 1) % 4 == 0 or eligible_count >= cfg.cloning_target_forks:
+                        print(
+                            f"[stage 6/7] {shard_prefix}: screened={min(b_start + len(chunk), len(scenes_pool))}, "
+                            f"elig={eligible_count}/{cfg.cloning_target_forks} (workers={cpu_workers if use_pool else 1})",
+                            flush=True,
+                        )
+                else:
+                    for rec in chunk_recs:
+                        if rec["reached_crossing"]:
+                            seen_crossed_roots.add((str(rec["family"]), int(rec["scene_group_id"])))
+                            if rec["return_eligible"]:
+                                eligible_count += 1
+                records.extend(chunk_recs)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
         raw_cloning_records.extend(records)
         return records
 

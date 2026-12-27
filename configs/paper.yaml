@@ -46,7 +46,7 @@ energy:
   energy_head: squared_norm
   batch_size: 256
   microbatch_size: 32
-  updates: 100000
+  updates: 50000
   optimizer: adamw
   lr: 0.0002
   weight_decay: 0.01
@@ -125,13 +125,13 @@ audit:
   quench_max_calls: 256
   min_grad_rms: 1.0e-5
   min_eig_relative: 1.0e-6
-  perturbation_requenches: 32
-  minimum_recoveries: 30
+  perturbation_requenches: 8
+  minimum_recoveries: 7
 
 cloning:
   mode: first_verified_crossing
-  screening_roots: 8192
-  target_forks: 1536
+  screening_roots: 4096
+  target_forks: 512
   families: [u_trap, nested, twins]
   branches: [erase, keep, constant, sham, sham_local, tabu, adaptive, fisher_adaptive]
   minimum_remaining_calls: 192

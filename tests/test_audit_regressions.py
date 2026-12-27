@@ -566,3 +566,24 @@ def test_c_space_train_safety_margin_and_gate_g2_valid_local_basin() -> None:
     # 3. Thin-wall quadrature guard: EnergyTransformer keeps >= 13 quadrature points/segment
     m = EnergyTransformer(width=24, layers=2, heads=4)
     assert m.pair_quad_points >= 13
+
+
+def test_parallel_batched_solver_exact_parity_with_sequential() -> None:
+    """Verify multi-worker spawn CPU execution matches single-worker execution bit-for-bit."""
+    from neural_metadynamics.inference.batched import run_batched_solver
+
+    scenes = generate_scene_panel(("u_trap_rotated", "geometric_twins"), 6, split="test", seed=404, ood=True)
+    assert len(scenes) >= 16
+    energy = AnalyticControlEnergy(compact_support_radius=0.18).eval()
+    cfg = SolverConfig()
+    r_seq = run_batched_solver(
+        "probe_and_jump", scenes, energy, max_work=64.0, cfg=cfg, seed=77, device=torch.device("cpu"), num_workers=1
+    )
+    r_par = run_batched_solver(
+        "probe_and_jump", scenes, energy, max_work=64.0, cfg=cfg, seed=77, device=torch.device("cpu"), num_workers=2
+    )
+    assert len(r_seq) == len(r_par) == len(scenes)
+    for a, b in zip(r_seq, r_par, strict=True):
+        assert a.solved == b.solved
+        assert a.steps_executed == b.steps_executed
+        assert float((a.final_z - b.final_z).abs().max().item()) == 0.0
