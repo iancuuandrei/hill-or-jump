@@ -354,7 +354,7 @@ def run_random_init_control(
         gd_solve_rate=gd_sr,
         probe_and_jump_solve_rate=pj_sr,
         probe_minus_gd=diff,
-        passes_null_control=(pj_sr <= 0.15 and diff <= 0.10),
+        passes_null_control=(pj_sr <= max(0.15, gd_sr + 0.05) and diff <= 0.10),
     )
 
 

@@ -24,6 +24,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import shutil
 import subprocess
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -585,12 +586,33 @@ def _build_claim_audit_verdict(
     }
 
 
+def _dataset_config_sha256(cfg: ExperimentConfig) -> str:
+    """Hash ONLY Stage-1 dataset-defining parameters so training-only updates can reuse shards."""
+    payload = {
+        "preset": cfg.preset,
+        "seed": cfg.seed,
+        "train_families": list(cfg.train_families),
+        "ood_families": list(cfg.ood_families),
+        "waypoints": cfg.waypoints,
+        "robot_radius": cfg.robot_radius,
+        "clearance_eps": cfg.clearance_eps,
+        "train_safety_margin": cfg.train_safety_margin,
+        "train_roots": cfg.train_roots,
+        "validation_roots": cfg.validation_roots,
+        "qualification_roots_per_family": cfg.qualification_roots_per_family,
+        "demonstrations_per_root": cfg.demonstrations_per_root,
+        "energy_negatives": cfg.energy_negatives,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def run_config_pipeline(
     config_path: Path,
     out_dir: Path,
     *,
     device_override: str | None = None,
     resume: bool = True,
+    reuse_shards: bool = False,
     run_ogbench: bool = True,
     run_evolution: bool = False,
     enforce_gate_g2: bool | None = None,
@@ -606,10 +628,21 @@ def run_config_pipeline(
     ckpt_dir = out_dir / "checkpoints"
     stage5_dir = out_dir / "stage5_shards"
     stage6_dir = out_dir / "stage6_shards"
+    if not resume:
+        # Fresh run clears stale checkpoints/eval shards atomically; preserves Stage-1 shards if reuse_shards=True
+        for stale_dir in (ckpt_dir, stage5_dir, stage6_dir):
+            if stale_dir.exists():
+                shutil.rmtree(stale_dir)
+        for stale_file in (out_dir / "stage3_gates.json", out_dir / f"{cfg.preset}_summary.json"):
+            if stale_file.exists():
+                stale_file.unlink()
+        if not reuse_shards and shards_dir.exists():
+            shutil.rmtree(shards_dir)
     strict_g2 = cfg.confirmatory if enforce_gate_g2 is None else enforce_gate_g2
     do_wall_eval = ("wall" in cfg.budgets) if run_wall_budget is None else run_wall_budget
     git_sha = _current_git_sha()
     is_smoke = cfg.preset == "smoke"
+    ds_cfg_sha = _dataset_config_sha256(cfg)
 
     t_start = time.perf_counter()
     print(f"[pipeline] preset={cfg.preset} | device={dev} | sha={cfg.config_sha256[:12]} | git={git_sha[:8]}", flush=True)
@@ -622,10 +655,23 @@ def run_config_pipeline(
     val_manifest = shards_dir / "val_manifest.json"
     val_ood_manifest = shards_dir / "val_ood_manifest.json"
 
-    if resume and train_manifest.exists() and val_manifest.exists() and val_ood_manifest.exists():
+    if (resume or reuse_shards) and train_manifest.exists() and val_manifest.exists() and val_ood_manifest.exists():
         tm = json.loads(train_manifest.read_text(encoding="utf-8"))
-        saved_sha = tm.get("metadata", {}).get("config_sha256")
-        if saved_sha and saved_sha != cfg.config_sha256:
+        tm_meta = tm.get("metadata", {})
+        saved_ds_sha = tm_meta.get("dataset_config_sha256")
+        saved_sha = tm_meta.get("config_sha256")
+        saved_preset = tm_meta.get("preset")
+        if saved_ds_sha:
+            if saved_ds_sha != ds_cfg_sha:
+                raise ValueError(
+                    f"Shard dataset_config_sha256 mismatch ({saved_ds_sha[:12]} != {ds_cfg_sha[:12]}). Use --fresh."
+                )
+        elif reuse_shards:
+            if saved_preset and saved_preset != cfg.preset:
+                raise ValueError(
+                    f"Shard preset mismatch ({saved_preset} != {cfg.preset}). Remove --reuse-shards."
+                )
+        elif saved_sha and saved_sha != cfg.config_sha256:
             raise ValueError(
                 f"Shard config_sha256 mismatch ({saved_sha[:12]} != {cfg.config_sha256[:12]}). Use --fresh."
             )
@@ -662,7 +708,12 @@ def run_config_pipeline(
             num_negatives=cfg.energy_negatives, clearance_eps=cfg.clearance_eps,
             safety_margin=0.0, seed=cfg.seed + 1500,
         )
-        meta = {"preset": cfg.preset, "config_sha256": cfg.config_sha256, "git_sha": git_sha}
+        meta = {
+            "preset": cfg.preset,
+            "config_sha256": cfg.config_sha256,
+            "dataset_config_sha256": ds_cfg_sha,
+            "git_sha": git_sha,
+        }
         save_dataset_shard(train_ds, shards_dir, split_name="train", metadata=meta)
         save_dataset_shard(val_ds, shards_dir, split_name="val", metadata=meta)
         save_dataset_shard(val_ood_ds, shards_dir, split_name="val_ood", metadata=meta)
@@ -776,7 +827,7 @@ def run_config_pipeline(
         probe_radii=cfg.probe_radii,
         memory_capacity=cfg.memory_capacity,
     )
-    qual_sub_n = min(len(val_ood_ds.scenes), 6 if is_smoke else 36)
+    qual_sub_n = min(len(val_ood_ds.scenes), 6 if is_smoke else (36 if cfg.preset == "dev" else 72))
     qual_sub = _subset_trajectory_dataset(val_ood_ds, _stratified_scene_indices(val_ood_ds.scenes, qual_sub_n))
     analytic_model = AnalyticControlEnergy(
         compact_support_radius=cfg.energy_support_radius, robot_radius=cfg.robot_radius
@@ -818,9 +869,11 @@ def run_config_pipeline(
         nn_ret_val_ood = evaluate_nn_retrieval_control(train_ds, qual_sub.scenes, clearance_eps=cfg.clearance_eps)
         gd_val_ood_sr = g2_rep.base_gd_solved / float(max(1, g2_rep.total_scenes))
         g4_val_gap = gd_val_ood_sr - nn_ret_val_ood
+        rand_ctrl_n = min(len(qual_sub.scenes), 6 if is_smoke else 18)
+        rand_ctrl_scenes = [qual_sub.scenes[i] for i in _stratified_scene_indices(qual_sub.scenes, rand_ctrl_n)]
         rand_ctrl_rep = run_random_init_control(
             model_kwargs,
-            qual_sub.scenes[: min(len(qual_sub.scenes), 6 if is_smoke else 18)],
+            rand_ctrl_scenes,
             k_waypoints=cfg.waypoints,
             max_work=cfg.oracle_work_budget,
             cfg=solver_cfg,

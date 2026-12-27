@@ -23,6 +23,7 @@ class EqMLossConfig:
     contrastive_temperature: float = 1.0
     margin_weight: float = 0.20
     margin: float = 1.75
+    traj_anchor_weight: float = 1.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +123,7 @@ def compute_eqm_ems_loss(
                     e_aux_traj, e_aux_obs = model.energy_components_from_context(ctx, aux_all)
             e_aux = e_aux_traj + e_aux_obs
             parts_out = e_aux.split(splits, dim=1)
+            traj_parts_out = e_aux_traj.split(splits, dim=1)
             obs_parts_out = e_aux_obs.split(splits, dim=1)
             cursor = 0
             if need_cl:
@@ -143,6 +145,7 @@ def compute_eqm_ems_loss(
             if need_mg:
                 e_clean = parts_out[cursor][:, 0]
                 e_invalid = parts_out[cursor + 1]
+                traj_clean = traj_parts_out[cursor][:, 0]
                 obs_clean = obs_parts_out[cursor][:, 0]
                 obs_invalid = obs_parts_out[cursor + 1]
                 vm_f = v_mask.to(dtype=target_dtype)
@@ -150,9 +153,13 @@ def compute_eqm_ems_loss(
                 obs_margin = max(0.5, cfg.margin - 0.05)
                 hinge_tot = F.relu(cfg.margin + e_clean.unsqueeze(1) - e_invalid).square()
                 hinge_obs = F.relu(obs_margin + obs_clean.unsqueeze(1) - obs_invalid).square()
+                # Anchor BOTH e_obs(clean_z) -> 0 and e_traj(clean_z) -> 0 (exact analytical EqM
+                # equilibrium gauge E_traj(z*) = 0, eliminating long-horizon ||h_out|| gauge drift
+                # that otherwise overwhelms the bounded contact wall on OOD scenes!).
                 loss_margin = (
                     ((hinge_tot + 1.5 * hinge_obs) * vm_f).sum() / vm_f.sum().clamp(min=1.0)
                     + 1.5 * obs_clean.square().mean()
+                    + cfg.traj_anchor_weight * traj_clean.square().mean()
                 )
                 denom = vm_f.sum().clamp(min=1.0)
                 pos_e_mean = e_clean.detach().mean()

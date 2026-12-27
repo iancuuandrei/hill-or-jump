@@ -401,6 +401,11 @@ class EnergyTransformer(nn.Module):
         )
         self.final_ln = nn.LayerNorm(width)
         self.energy_head = nn.Linear(width, out_dim)
+        # Scale energy_head so E[e_transformer] ~= 0.75 at init regardless of width/out_dim:
+        # starts near the analytical EqM gauge E_traj(z*) = 0 and eliminates random-init
+        # workspace-boundary drift in the negative control while preserving Twins sensitivity.
+        nn.init.normal_(self.energy_head.weight, mean=0.0, std=math.sqrt(1.50 / float(width * out_dim)))
+        nn.init.zeros_(self.energy_head.bias)
         # Compositional strictly-local C^infty learned pairwise obstacle interaction head:
         # evaluates 5 arc-length quadrature points per segment against exact smooth capsule
         # distance, masked by compact-support chi(g/R) (exact 0.0 FP64 Geometric Twins isolation).

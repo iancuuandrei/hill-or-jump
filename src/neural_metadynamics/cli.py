@@ -103,6 +103,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         Path(args.out_dir),
         device_override=None if args.device == "auto" else args.device,
         resume=not args.fresh,
+        reuse_shards=args.reuse_shards,
         run_ogbench=not args.skip_ogbench,
         run_evolution=args.with_evolution,
     )
@@ -269,6 +270,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_pipe.add_argument("--out-dir", default="results/run")
     sp_pipe.add_argument("--device", default="auto")
     sp_pipe.add_argument("--fresh", action="store_true")
+    sp_pipe.add_argument("--reuse-shards", action="store_true", help="With --fresh, keep validated Stage-1 shards while resetting checkpoints")
     sp_pipe.add_argument("--skip-ogbench", action="store_true")
     sp_pipe.add_argument("--with-evolution", action="store_true")
 

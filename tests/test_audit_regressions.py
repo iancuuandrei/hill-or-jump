@@ -587,3 +587,44 @@ def test_parallel_batched_solver_exact_parity_with_sequential() -> None:
         assert a.solved == b.solved
         assert a.steps_executed == b.steps_executed
         assert float((a.final_z - b.final_z).abs().max().item()) == 0.0
+
+
+def test_eqm_traj_gauge_anchor_and_paper_random_init_control() -> None:
+    """Verify E_traj clean gauge anchoring prevents pos_energy drift and paper RandInit passes cleanly."""
+    from neural_metadynamics.eval.diagnostics import run_random_init_control
+    from neural_metadynamics.losses.eqm_loss import EqMLossConfig, compute_eqm_ems_loss
+
+    torch.manual_seed(11)
+    m = EnergyTransformer(width=128, layers=4, heads=4, ff_mult=3.0, attention_mode="local_bump")
+    scs = generate_scene_panel(("u_trap_rotated", "nested_s_corridor", "geometric_twins"), 2, split="val_ood", seed=3203, ood=True)
+    ds = build_eqm_dataset(scs, k_waypoints=8, max_experts=1, num_negatives=2, seed=3203)
+    obs = torch.from_numpy(ds.canonical_obstacles[:2])
+    mask = torch.from_numpy(ds.obstacle_masks[:2])
+    clean = torch.from_numpy(ds.clean_z[:2])
+    neg = torch.from_numpy(ds.negative_z[:2])
+    nvm = torch.from_numpy(ds.neg_valid_mask[:2])
+
+    # 1. Initial E_traj starts cleanly near analytical EqM gauge (~0.75, far below default ~4.9)
+    with torch.no_grad():
+        ctx = m.encode_scene(obs, mask)
+        et_init, _ = m.energy_components_from_context(ctx, clean.unsqueeze(1))
+    assert float(et_init.mean().item()) < 1.2
+
+    # 2. Inflating energy_head.bias triggers a strong gauge-anchor penalty in loss_margin
+    out_base = compute_eqm_ems_loss(m, obs, mask, clean, neg, neg_valid_mask=nvm, cfg=EqMLossConfig(), create_graph=False)
+    with torch.no_grad():
+        m.energy_head.bias.fill_(2.0)
+    out_drift = compute_eqm_ems_loss(m, obs, mask, clean, neg, neg_valid_mask=nvm, cfg=EqMLossConfig(), create_graph=False)
+    assert float(out_drift.margin.item()) > float(out_base.margin.item()) + 100.0
+
+    # 3. Stratified paper-scale Random-Init negative control passes cleanly
+    rep = run_random_init_control(
+        dict(width=128, layers=4, heads=4, ff_mult=3.0, attention_mode="local_bump", support_radius=0.18, robot_radius=0.025),
+        scs[:6],
+        k_waypoints=8,
+        max_work=64.0,
+        cfg=SolverConfig(),
+        seed=4303,
+        device=torch.device("cpu"),
+    )
+    assert rep.passes_null_control is True

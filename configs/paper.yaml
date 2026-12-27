@@ -46,7 +46,7 @@ energy:
   energy_head: squared_norm
   batch_size: 256
   microbatch_size: 32
-  updates: 50000
+  updates: 20000
   optimizer: adamw
   lr: 0.0002
   weight_decay: 0.01
