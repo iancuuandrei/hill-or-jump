@@ -57,11 +57,11 @@ class Scene2D:
 
     def to_canonical_points(self, pts: NDArray[np.float64]) -> NDArray[np.float64]:
         mid, rot, scale = self.canonical_frame()
-        return scale * ((pts - mid) @ rot.T)
+        return np.asarray(scale * ((pts - mid) @ rot.T), dtype=np.float64)
 
     def from_canonical_points(self, c_pts: NDArray[np.float64]) -> NDArray[np.float64]:
         mid, rot, scale = self.canonical_frame()
-        return mid + (c_pts / scale) @ rot
+        return np.asarray(mid + (c_pts / scale) @ rot, dtype=np.float64)
 
     def to_canonical_obstacles(self) -> NDArray[np.float64]:
         if self.obstacles.shape[0] == 0:
@@ -79,7 +79,7 @@ class Scene2D:
             return pts.copy()
         c, s = math.cos(ang), math.sin(ang)
         rot_inv = np.array([[c, s], [-s, c]], dtype=np.float64)
-        return pts @ rot_inv.T
+        return np.asarray(pts @ rot_inv.T, dtype=np.float64)
 
     def local_frame_to_world(self, pts_local: NDArray[np.float64]) -> NDArray[np.float64]:
         """Map workspace-local coordinates [..., 2] back into world coordinates."""
@@ -88,7 +88,7 @@ class Scene2D:
             return pts_local.copy()
         c, s = math.cos(ang), math.sin(ang)
         rot = np.array([[c, -s], [s, c]], dtype=np.float64)
-        return pts_local @ rot.T
+        return np.asarray(pts_local @ rot.T, dtype=np.float64)
 
     def project_world_points(self, pts: NDArray[np.float64], margin: float = 1e-4) -> NDArray[np.float64]:
         """Project world points into the robot-inflated oriented workspace box."""
