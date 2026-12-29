@@ -7,7 +7,7 @@ observed solve rates). Produces up to 6 figures cleanly from any `{preset}_summa
   - fig3_training_curves        : Multi-seed EqM/Contrastive/Margin loss decomposition & clean energy gap
   - fig4_anytime_and_families   : Anytime solve rate vs oracle work + per-family heatmaps (fixed panels)
   - fig5_crucial_cloning        : 8-branch Crucial Cloning (`return_eligible` ONLY) + explicit CI forest plot
-  - fig6_h2_contrasts           : Primary H2 (all 5 frozen baselines) & S3/H3 forest plot (95% & Holm CIs)
+  - fig6_h2_contrasts           : Primary H2 (all 5 frozen baselines) & S3/H3 forest plot (95% & Bonf. CIs)
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def _plot_forest(ax: plt.Axes, contrasts: list[dict[str, Any]], title: str) -> N
         if "ci_low_holm" in c and "ci_high_holm" in c:
             lo_h = 100.0 * float(c["ci_low_holm"])
             hi_h = 100.0 * float(c["ci_high_holm"])
-            ax.plot([lo_h, hi_h], [idx, idx], color="#ff7f0e", lw=1.2, alpha=0.85, label="Holm CI" if idx == 0 else None)
+            ax.plot([lo_h, hi_h], [idx, idx], color="#ff7f0e", lw=1.2, alpha=0.85, label="Bonf. CI" if idx == 0 else None)
         ax.scatter([m], [idx], color="#111111", s=26, zorder=5)
     ax.set_yticks(y)
     ax.set_yticklabels(names, fontsize=7.5)

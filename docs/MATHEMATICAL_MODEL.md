@@ -8,7 +8,7 @@
 | :--- | :--- | :--- |
 | [`EscapeThreshold.lean`](../lean/HillOrJump/EscapeThreshold.lean) | 3-jet indistinguishability, local instability, exact derivative factorization, Lambert threshold equivalence, exact escape iff, spurious interior minimum, no uniform Gaussian rule, Golden-Ratio global optimality, decay lifetime window (11 theorems) | Theorem 1.1, Corollaries 1.2–1.3 |
 | [`AnisotropicHill.lean`](../lean/HillOrJump/AnisotropicHill.lean) | Cauchy–Schwarz critical curvature & exact eigenvector equality, rank-1 exact onset, general rank $r$ Morse-index bound, localized low-rank corollary, zero transverse force, transverse leakage equation, separable nonlocal probe decidability (7 theorems) | Theorem 1.4, Proposition 3.2(3) |
-| [`PersistenceAndEqM.lean`](../lean/HillOrJump/PersistenceAndEqM.lean) | Memoryless 2-cycle impossibility, retention threshold bounds, narrow-passage corridor threshold & equilibrium existence, EqM target & reversed $\gamma$ identity, contrastive margin bound, exact SE(2) invariance of all 4 canonical features, exponential-tilt covariance identity, Fisher information identity $I(\lambda) = \beta^2 \mathrm{Var}_{p_\lambda}[B] \ge 0$ (9 theorems) | Theorem 2(ii)/(iii.3)/(v), Propositions 4.2(1), 4.3 (margin), 4.4, 4.5(1), 4.6 |
+| [`PersistenceAndEqM.lean`](../lean/HillOrJump/PersistenceAndEqM.lean) | Memoryless 2-cycle impossibility, retention threshold bounds, narrow-passage corridor threshold & equilibrium existence, EqM target & reversed $\gamma$ identity, contrastive margin bound, exact SE(2) invariance of all 4 canonical features, exponential-tilt covariance identity, Fisher information identity $`I(\lambda) = \beta^2 \mathrm{Var}_{p_\lambda}[B] \ge 0`$ (9 theorems) | Theorem 2(ii)/(iii.3)/(v), Propositions 4.2(1), 4.3 (margin), 4.4, 4.5(1), 4.6 |
 | [`AdaptiveForgetting.lean`](../lean/HillOrJump/AdaptiveForgetting.lean) | Pathwise dominance of the sign gate $\lambda^* = \mathbf{1}[\langle f_j, \hat t \rangle \ge 0]$ along a 1D monotone route coordinate, success-before-return inclusion, constant-retention failure under forward re-intersection, macrostate reachability iff, adaptive forgetting dominance over all constants, separation non-emptiness, predetermined exponential-lifetime iff (7 theorems) | Theorem 2.5 (H3) |
 
 > **Formalization scope note:** Continuum PDE/SDE, implicit-function-theorem, and nonparametric asymptotic results (`Theorem 1.5`, `Proposition 1.6`, `Theorem 2(i)/(iv)`, `Proposition 3.1`, `Proposition 3.2(1)–(2)`, `Proposition 4.1`, `Proposition 4.2(2)–(3)`, `Proposition 4.3(1)–(2)`, `Proposition 4.5(2)–(4)`) are proved analytically below and numerically verified in FP64 in [`tests/test_theory.py`](../tests/test_theory.py); they are **not** claimed as Lean-formalized theorems.
@@ -40,7 +40,7 @@
 
 **(i)** Every $E_b$ has the same 3-jet $(0,0,\kappa,0)$ at $0$; the first difference is $E_b''''(0)=-12\kappa/b^2$. Also $F''(0)=(1-\alpha)\kappa<0$ for all $\sigma,b$.
 
-**(ii)** $F'<0$ on $(0,b]$ (equivalently on $(0,\infty)$) iff
+**(ii)** $`F' < 0`$ on $`(0,b]`$ (equivalently on $`(0,\infty)`$) iff
 
 ```math
 \frac{\sigma}{b}>\rho_c(\alpha):=\Big[2\big(1+D_\alpha\big)\Big]^{-1/2},\qquad D_\alpha=-W_{-1}\Big(-\frac{1}{e\alpha}\Big)
@@ -112,12 +112,12 @@ For $V_t(z)=\sum_ja_j(t)e^{-q_j/2}$, with $\Lambda_j=L_jL_j^\top$, $\delta_j=z-\
 So $w=\pm v$ iff $v$ is an eigenvector. At onset, $w\propto H^{-1}v$, the compliant direction.
 
 **Proof.**
-- **(a)** Apply Haynsworth inertia additivity to $\begin{pmatrix}H&\sqrt aL\\\sqrt aL^\top&I_r\end{pmatrix}$ using both Schur complements: $n_-(H-aLL^\top)=n_-(I_r-aL^\top H^{-1}L)$. Cauchy–Schwarz gives $(v^\top Hv)(v^\top H^{-1}v)\ge1$.
+- **(a)** Apply Haynsworth inertia additivity to $`\begin{pmatrix}H&\sqrt{a}L\\\sqrt{a}L^\top&I_r\end{pmatrix}`$ using both Schur complements: $`n_-(H-aLL^\top)=n_-(I_r-aL^\top H^{-1}L)`$. Cauchy–Schwarz gives $(v^\top Hv)(v^\top H^{-1}v)\ge1$.
 - **(b)** $\nabla V\parallel v$ everywhere. If $v\cdot w=0$, then $Hw=\mu_1w$ with $\mu_1\le0$, contradicting $H\succ0$. So write $w\propto v+t$ with $t\perp v$ and project $(H-\beta vv^\top-\mu_1)w=0$ onto $v^\perp$: $t=-(H_{\perp\perp}-\mu_1)^{-1}h_\perp$. ∎
 
 ### Theorem 1.5 (Exact multi-dimensional escape by valley reduction)
 
-**Assume** coordinates $z=\mu+uv+y$ with $y\perp v$; $E\in C^2$; $\nabla E(\mu)=0$; $\nabla^2E(\mu)=H\succ0$; and, for every $u$ in an open interval containing $[0,r]$, $y\mapsto E(u,y)$ is $m$-strongly convex. Let $y^*(u)$ be its minimizer and $\bar E(u)=E(u,y^*(u))$. Let $V=\beta\sigma^2e^{-u^2/(2\sigma^2)}$ (rank one), $F=E+V$, $\bar F=\bar E+V$. Then:
+**Assume** coordinates $z=\mu+uv+y$ with $y\perp v$; $E\in C^2$; $\nabla E(\mu)=0$; $\nabla^2E(\mu)=H\succ0$; and, for every $u$ in an open interval containing $[0,r]$, $y\mapsto E(u,y)$ is $m$-strongly convex. Let $`y^*(u)`$ be its minimizer and $`\bar E(u)=E(u,y^*(u))`$. Let $V=\beta\sigma^2e^{-u^2/(2\sigma^2)}$ (rank one), $F=E+V$, $\bar F=\bar E+V$. Then:
 
 1. Critical points of $F$ in the slab are exactly $(u,y^*(u))$ with $\bar F'(u)=0$, and their index equals that of $\bar F$.
 2. $\bar E''(0)=v^\top Hv-h_\perp^\top H_{\perp\perp}^{-1}h_\perp=1/(v^\top H^{-1}v)=\beta_c$.
@@ -127,7 +127,7 @@ So $w=\pm v$ iff $v$ is an eigenvector. At onset, $w\propto H^{-1}v$, the compli
 If $E=E_b(u)+\frac12(y-s(u))^\top M(y-s(u))$ with $M\succ0$, then $\bar E=E_b$ and Theorem 1.1 is **exact even when $v$ is not an eigenvector**. Calibrating with $\beta=\alpha v^\top Hv$ gives $\alpha_{\rm eff}=\alpha (v^\top Hv)(v^\top H^{-1}v)\ge\alpha$.
 
 **Proof.**
-- **(1)–(2)** The implicit function theorem gives $y^*\in C^1$ and $\bar E'=\partial_uE(u,y^*)$. Differentiating again gives the Schur complement; $F_{yy}\succ0$ gives the index.
+- **(1)–(2)** The implicit function theorem gives $`y^*\in C^1`$ and $`\bar E'=\partial_uE(u,y^*)`$. Differentiating again gives the Schur complement; $F_{yy}\succ0$ gives the index.
 - **(3)** $F\ge\bar F$ in the slab. So while $u(t)\in[0,r]$, $\bar F(u(t))\le F(z_0)<\bar F(0)$. As $\bar F$ is strictly decreasing, $u(t)\ge u_{\min}>0$. If $u$ never reached $r$, the orbit would stay in a compact set and accumulate at a critical point with $u\in[u_{\min},r]$, contradicting (1). For the kick, $w=H^{-1}v$ gives $w^\top(H-\beta vv^\top)w=v^\top H^{-1}v (1-\beta v^\top H^{-1}v)<0$.
 - **(4)** $\bar F''(0)<0<\bar F'(s)$ puts $\arg\min_{[0,s]}\bar F$ in the interior. The energy argument of (3) blocks $u=0$ and $u=s$. ∎
 
@@ -135,7 +135,7 @@ If $E=E_b(u)+\frac12(y-s(u))^\top M(y-s(u))$ with $M\succ0$, then $\bar E=E_b$ a
 
 ### Proposition 1.6 (Required strength and probe certificates)
 
-Let $g(s)=v^\top\nabla E(\mu+sv)$, $g(0)=0$, $\psi(s)=\frac{[g(s)]_+}{s}e^{s^2/(2\sigma^2)}$, and $K_{\rm req}(v,r,\sigma)=\sup_{0<s\le r}\psi(s)$.
+Let $g(s)=v^\top\nabla E(\mu+sv)$, $g(0)=0$, $`\psi(s)=\frac{[g(s)]_+}{s}e^{s^2/(2\sigma^2)}`$, and $`K_{\rm req}(v,r,\sigma)=\sup_{0<s\le r}\psi(s)`$.
 
 **(a)** On the ray, $\beta>K_{\rm req}$ implies $\frac{d}{ds}F(\mu+sv)<0$ on $(0,r]$. If $0<\beta<K_{\rm req}$, this fails somewhere. For $E_b$ with $r=b$: $K_{\rm req}=\kappa\max_{[0,1]}(1-x)e^{Dx}$.
 
@@ -155,7 +155,7 @@ K_{\rm req}\le\max\Big\{L_1e^{s_1^2/2\sigma^2},\;\max_{i\ge2}\min\Big(L_1,\frac{
 
 **Proof.**
 - **(a)** $\frac{d}{ds}F=g(s)-\beta se^{-s^2/2\sigma^2}$.
-- **(b)** $g(s)/s=\int_0^1v^\top\nabla^2E(\mu+tsv)v dt$ is $\frac{L_2}2$-Lipschitz. For $s\in(s_{i-1},s_i]$, combine this with $e^{s^2/2\sigma^2}\le e^{s_i^2/2\sigma^2}$. In the $L_1$ case use $[g(s)]_+\le\min(L_1s,[g(s_i)]_++L_1\Delta_i)$ and $s\ge s_{i-1}$.
+- **(b)** $g(s)/s=\int_0^1v^\top\nabla^2E(\mu+tsv)v dt$ is $\frac{L_2}2$-Lipschitz. For $s\in(s_{i-1},s_i]$, combine this with $e^{s^2/2\sigma^2}\le e^{s_i^2/2\sigma^2}$. In the $L_1$ case use $`[g(s)]_+\le\min(L_1s,[g(s_i)]_++L_1\Delta_i)`$ and $s\ge s_{i-1}$.
 - **(c)** Strong convexity gives $\lVert y^*(s) \rVert\le\lVert \nabla_yE(s,0) \rVert/m$. ∎
 
 *Scope:* raw probes only lower-bound $K_{\rm req}$; certification needs $L_1$ or $L_2$. If $\lVert \nabla E(\mu) \rVert\le\varepsilon\ne0$, start at $s_0=s_{\min}>0$ and add $\varepsilon(1/s_{i-1}-1/s_i)$ inside the $L_2$ bracket.
@@ -282,7 +282,7 @@ In units of the disc radius, a gate with half-gap $s$ has penalty $\phi_s(\xi)=e
 \kappa(s)=\phi_s''(0)=4q(2qs^2-1)e^{-qs^2}
 ```
 
-It is unimodal for $s>(2q)^{-1/2}$, with peak at $s^2=3/(2q)$ ($s\approx0.968$). At zero gate offset the pilot Hessian is $r^{-2}\mathrm{diag}(\kappa(s_1),\kappa(s_2))+\begin{pmatrix}1&-0.3\\-0.3&1\end{pmatrix}$, so **the $\lambda_{\max}$ eigenvector leans toward the gate with larger $\kappa$, for every $r$**.
+It is unimodal for $s>(2q)^{-1/2}$, with peak at $s^2=3/(2q)$ ($s\approx0.968$). At zero gate offset the pilot Hessian is $`r^{-2}\mathrm{diag}(\kappa(s_1),\kappa(s_2))+\begin{pmatrix}1&-0.3\\-0.3&1\end{pmatrix}`$, so **the $\lambda_{\max}$ eigenvector leans toward the gate with larger $\kappa$, for every $r$**.
 - *Main distribution:* $\min_{[0.73,0.93]}\kappa=1.924>1.549=\max_{[1.38,1.73]}\kappa$. So $\lambda_{\max}$ is always the closed gate, the coordinate that must move, and $\lambda_{\min}$ is always the open one.
 - *Narrowed passages* ($s\in[1.04,1.26]$): the ranges overlap and $P(\kappa_{\rm closed}>\kappa_{\rm open})=0.556$ under the uniform sampling law.
 
@@ -321,7 +321,7 @@ Let $\kappa_1,\dots,\kappa_d>0$ and $E^{(i)}(z)=E_b(z_i;\kappa_i)+\sum_{j\ne i}\
 y_\gamma=\gamma y+(1-\gamma)(\bar m+\epsilon),\quad \mathcal L=\mathbb E\big\|\nabla E_\theta(x,y_\gamma)-\lambda(1-\gamma)(\bar m+\epsilon-y)\big\|^2+\beta_{\rm CL}\,\mathbb E\Big[-\log\tfrac{e^{-E_\theta(x,y^+_\gamma)}}{e^{-E_\theta(x,y^+_\gamma)}+\sum_{j\le J}e^{-E_\theta(x,y^-_{\gamma,j})}}\Big]
 ```
 
-EMS uses $\bar m=0$; the centring is our addition (Prop. 4.4). Note that `src/neural_metadynamics/losses/eqm_loss.py` uses the algebraically equivalent reversed $\gamma$ orientation ($\gamma \mapsto 1-\gamma$, so $\gamma=0$ is clean $y$ and $\gamma=1$ is noise $\epsilon$, with target $\lambda \gamma (\epsilon - y)$).
+EMS uses $\bar m=0$; the centring is our addition (Prop. 4.4). Note that `src/neural_metadynamics/losses/eqm_loss.py` uses the algebraically equivalent reversed $\gamma$ orientation ($\gamma \mapsto 1-\gamma$, so $\gamma=0$ is clean $y$ and $\gamma=1$ is noise $\epsilon$, with target $`\lambda \gamma (\epsilon - y)`$).
 
 ### Proposition 4.1 (Conservativeness)
 
@@ -333,9 +333,9 @@ Parts (1)–(3) recap and formalize results established in the EqM appendix (`ar
 
 1. The target equals $\lambda(y_\gamma-y)$ identically. So the population-optimal unconstrained field is $f^*(z)=\lambda (z-\mathcal D(z))$ with $\mathcal D(z)=\mathbb E[y\mid y_\gamma=z]$, a noise-blind denoiser.
 2. $f^*$ is a gradient for one datum, but generally **not** for several: averaging over $\gamma$ with $z$-dependent weights breaks symmetry.
-3. With $\rho$ the law of $y_\gamma$, the EqM term over scalar energies is minimized by the $L^2(\rho)$ projection of $f^*$ onto gradients: $\nabla\cdot(\rho\nabla E^*)=\nabla\cdot(\rho f^*)$. The residual $f^*-\nabla E^*$ is not removable by capacity or data.
+3. With $\rho$ the law of $y_\gamma$, the EqM term over scalar energies is minimized by the $L^2(\rho)$ projection of $`f^*`$ onto gradients: $`\nabla\cdot(\rho\nabla E^*)=\nabla\cdot(\rho f^*)`$. The residual $`f^*-\nabla E^*`$ is not removable by capacity or data.
 
-**Proof.** (1) $y_\gamma-y=(1-\gamma)(\bar m+\epsilon-y)$; then take the conditional mean. (2) The test exhibits a three-point dataset with $|\partial_2f_1^*-\partial_1f_2^*|>10^{-2}$. (3) $\mathbb E\lVert \nabla E-t \rVert^2=\lVert \nabla E-f^* \rVert^2_{L^2(\rho)}+\text{const}$; set the first variation to zero. ∎
+**Proof.** (1) $y_\gamma-y=(1-\gamma)(\bar m+\epsilon-y)$; then take the conditional mean. (2) The test exhibits a three-point dataset with $`|\partial_2f_1^*-\partial_1f_2^*|>10^{-2}`$. (3) $`\mathbb E\lVert \nabla E-t \rVert^2=\lVert \nabla E-f^* \rVert^2_{L^2(\rho)}+\text{const}`$; set the first variation to zero. ∎
 
 ### Proposition 4.3 (Local geometry of the ideal field)
 
@@ -364,7 +364,7 @@ So eigenvalues are invariant, eigenvectors rotate with the scene, and flows, hil
 
 ### Proposition 4.5 (From `−Cov(Q,R)` to `−2T log q`)
 
-1. **Tilt.** For $p_\lambda\propto pe^{-\lambda R}$ with finite exponential moments near $\lambda$: $\frac{d}{d\lambda}\mathbb E_{p_\lambda}[Q]=-\mathrm{Cov}_{p_\lambda}(Q,R)$, at every such $\lambda$.
+1. **Tilt.** For $p_\lambda\propto pe^{-\lambda R}$ with finite exponential moments near $\lambda$: $`\frac{d}{d\lambda}\mathbb E_{p_\lambda}[Q]=-\mathrm{Cov}_{p_\lambda}(Q,R)`$, at every such $\lambda$.
 2. **One Langevin step.** For $p=\mathcal N(x+\Delta t b, 2T\Delta t I)$ and $Q=x'$, Stein's identity gives $-\mathrm{Cov}(x',R)=-2T\Delta t \mathbb E[\nabla R(x')]$. To first order, penalizing $R$ equals adding energy $2T\lambda R$.
 3. **Finite tilt.** $\lambda=1$, $R=-\log q$ gives $p^*=pq/\mathbb E_p[q]$, the discrete Doob transform, with exact mean shift $2T\Delta t \mathbb E_p[\nabla q]/\mathbb E_p[q]$.
 4. **Continuum.** If $q>0$ solves $\partial_tq+\mathcal Lq=0$ with $\mathcal L=-\nabla E\cdot\nabla+T\Delta$, then

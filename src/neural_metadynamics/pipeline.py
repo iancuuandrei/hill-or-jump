@@ -1299,10 +1299,19 @@ def run_config_pipeline(
     # Budget B: Wall-clock budget calibrated strictly on `val_ood` (NOT test_ood!)
     benchmarks_wall: dict[str, Any] = {}
     if do_wall_eval:
+        wall_cal_path = stage5_dir / "wall_budget_calibration.json"
+        cal_cached: dict[str, Any] | None = None
         if cfg.wall_budget_ms is not None:
             wall_s = cfg.wall_budget_ms / 1000.0
             cal_source = "config_wall_ms"
-        else:
+        elif resume and wall_cal_path.exists():
+            loaded_cal = json.loads(wall_cal_path.read_text(encoding="utf-8"))
+            if loaded_cal.get("config_sha256") == cfg.config_sha256:
+                cal_cached = loaded_cal
+                wall_s = float(loaded_cal["wall_budget_ms"]) / 1000.0
+                cal_source = str(loaded_cal.get("calibration_source", "cached_val_ood"))
+
+        if cfg.wall_budget_ms is None and cal_cached is None:
             cal_panel = qual_sub.scenes[: min(len(qual_sub.scenes), cfg.wall_calibration_roots)]
             # Pass max_wall_s=60.0 to force true sequential batch=1 execution matching Budget B!
             cal_runs = run_batched_solver(
@@ -1314,6 +1323,14 @@ def run_config_pipeline(
             med_ms = float(np.median([float(r.ledger.wall_ns) / 1e6 for r in cal_runs])) if cal_runs else 60.0
             wall_s = max(0.020, med_ms / 1000.0)
             cal_source = f"val_ood_median_gd_{cfg.wall_reference_gd_steps}steps"
+            _write_json_atomic(
+                wall_cal_path,
+                {
+                    "config_sha256": cfg.config_sha256,
+                    "wall_budget_ms": wall_s * 1000.0,
+                    "calibration_source": cal_source,
+                },
+            )
 
         wall_panel = [
             ood_scenes[i]
