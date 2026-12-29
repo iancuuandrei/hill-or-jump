@@ -1,0 +1,215 @@
+\begin{thebibliography}{28}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Barducci et~al.(2008)Barducci, Bussi, and
+  Parrinello]{barducci2008welltempered}
+Alessandro Barducci, Giovanni Bussi, and Michele Parrinello.
+\newblock Well-tempered metadynamics: A smoothly converging and tunable
+  free-energy method.
+\newblock \emph{Physical Review Letters}, 100\penalty0 (2):\penalty0 020603,
+  2008.
+\newblock \doi{10.1103/PhysRevLett.100.020603}.
+
+\bibitem[Byrd et~al.(1995)Byrd, Lu, Nocedal, and Zhu]{byrd1995lbfgsb}
+Richard~H. Byrd, Peihuang Lu, Jorge Nocedal, and Ciyou Zhu.
+\newblock A limited memory algorithm for bound constrained optimization.
+\newblock \emph{SIAM Journal on Scientific Computing}, 16\penalty0
+  (5):\penalty0 1190--1208, 1995.
+\newblock \doi{10.1137/0916069}.
+
+\bibitem[Chen et~al.(2026)Chen, Gladstone, Li, Ji, and Du]{chen2026ebr}
+William~Xingxu Chen, Alexi Gladstone, Zeyu~Michael Li, Heng Ji, and Yilun Du.
+\newblock Energy-based reasoners: Your recurrent reasoner should be an
+  energy-based model, 2026.
+\newblock URL \url{https://arxiv.org/abs/2611.08977}.
+\newblock arXiv:2611.08977.
+
+\bibitem[Corless et~al.(1996)Corless, Gonnet, Hare, Jeffrey, and
+  Knuth]{corless1996lambertw}
+Robert~M. Corless, Gaston~H. Gonnet, David E.~G. Hare, David~J. Jeffrey, and
+  Donald~E. Knuth.
+\newblock On the {L}ambert {$W$} function.
+\newblock \emph{Advances in Computational Mathematics}, 5\penalty0
+  (1):\penalty0 329--359, 1996.
+\newblock \doi{10.1007/BF02124750}.
+
+\bibitem[de~Moura and Ullrich(2021)]{demoura2021lean4}
+Leonardo de~Moura and Sebastian Ullrich.
+\newblock The {L}ean 4 theorem prover and programming language.
+\newblock In \emph{Automated Deduction -- CADE 28}, volume 12699 of
+  \emph{Lecture Notes in Computer Science}, pages 625--635. Springer, 2021.
+\newblock \doi{10.1007/978-3-030-79876-5_37}.
+
+\bibitem[Doob(1957)]{doob1957conditional}
+Joseph~L. Doob.
+\newblock Conditional {B}rownian motion and the boundary limits of harmonic
+  functions.
+\newblock \emph{Bulletin de la Soci{\'e}t{\'e} Math{\'e}matique de France},
+  85:\penalty0 431--458, 1957.
+\newblock \doi{10.24033/bsmf.1494}.
+
+\bibitem[Du et~al.(2026)Du, Nam, Choi, Guo, Edamadaka, Sha, Pan, Chen, Tao, and
+  G{\'o}mez-Bombarelli]{du2026metadns}
+Xiaochen Du, Juno Nam, Jaemoo Choi, Wei Guo, Sathya Edamadaka, Junyi Sha, Elton
+  Pan, Yongxin Chen, Molei Tao, and Rafael G{\'o}mez-Bombarelli.
+\newblock {MetaDNS}: Enhancing exploration in discrete neural samplers via
+  well-tempered metadynamics, 2026.
+\newblock URL \url{https://arxiv.org/abs/2605.21722}.
+\newblock arXiv:2605.21722.
+
+\bibitem[Gladstone et~al.(2025)Gladstone, Nanduru, Islam, Han, Ha, Chadha, Du,
+  Ji, Li, and Iqbal]{gladstone2025ebt}
+Alexi Gladstone, Ganesh Nanduru, Md~Mofijul Islam, Peixuan Han, Hyeonjeong Ha,
+  Aman Chadha, Yilun Du, Heng Ji, Jundong Li, and Tariq Iqbal.
+\newblock Energy-based transformers are scalable learners and thinkers, 2025.
+\newblock URL \url{https://arxiv.org/abs/2507.02092}.
+\newblock arXiv:2507.02092.
+
+\bibitem[Glover(1989)]{glover1989tabu}
+Fred Glover.
+\newblock Tabu search---{P}art {I}.
+\newblock \emph{ORSA Journal on Computing}, 1\penalty0 (3):\penalty0 190--206,
+  1989.
+\newblock \doi{10.1287/ijoc.1.3.190}.
+
+\bibitem[Haynsworth(1968)]{haynsworth1968inertia}
+Emilie~V. Haynsworth.
+\newblock Determination of the inertia of a partitioned {H}ermitian matrix.
+\newblock \emph{Linear Algebra and its Applications}, 1\penalty0 (1):\penalty0
+  73--81, 1968.
+\newblock \doi{10.1016/0024-3795(68)90050-5}.
+
+\bibitem[Holm(1979)]{holm1979bonferroni}
+Sture Holm.
+\newblock A simple sequentially rejective multiple test procedure.
+\newblock \emph{Scandinavian Journal of Statistics}, 6\penalty0 (2):\penalty0
+  65--70, 1979.
+
+\bibitem[Hoover et~al.(2026)Hoover, Blayney, and Whittington]{hoover2026cram}
+Benjamin Hoover, Hugh Blayney, and James C.~R. Whittington.
+\newblock Classical energies learn to reason 1,000x faster than looped models,
+  2026.
+\newblock URL \url{https://arxiv.org/abs/2611.17309}.
+\newblock arXiv:2611.17309.
+
+\bibitem[Khatib(1986)]{khatib1986apf}
+Oussama Khatib.
+\newblock Real-time obstacle avoidance for manipulators and mobile robots.
+\newblock \emph{The International Journal of Robotics Research}, 5\penalty0
+  (1):\penalty0 90--98, 1986.
+\newblock \doi{10.1177/027836498600500106}.
+
+\bibitem[Kuffner and LaValle(2000)]{kuffner2000rrtconnect}
+James~J. Kuffner and Steven~M. LaValle.
+\newblock {RRT-Connect}: An efficient approach to single-query path planning.
+\newblock In \emph{Proceedings of the IEEE International Conference on Robotics
+  and Automation (ICRA)}, volume~2, pages 995--1001, 2000.
+\newblock \doi{10.1109/ROBOT.2000.844730}.
+
+\bibitem[Laio and Parrinello(2002)]{laio2002metadynamics}
+Alessandro Laio and Michele Parrinello.
+\newblock Escaping free-energy minima.
+\newblock \emph{Proceedings of the National Academy of Sciences}, 99\penalty0
+  (20):\penalty0 12562--12566, 2002.
+\newblock \doi{10.1073/pnas.202427399}.
+
+\bibitem[LeCun et~al.(2006)LeCun, Chopra, Hadsell, Ranzato, and
+  Huang]{lecun2006tutorial}
+Yann LeCun, Sumit Chopra, Raia Hadsell, Marc'Aurelio Ranzato, and Fu~Jie Huang.
+\newblock A tutorial on energy-based learning.
+\newblock In G{\"o}khan Bakir, Thomas Hofmann, Bernhard Sch{\"o}lkopf,
+  Alexander~J. Smola, Ben Taskar, and S.~V.~N. Vishwanathan, editors,
+  \emph{Predicting Structured Data}. MIT Press, 2006.
+
+\bibitem[Loshchilov and Hutter(2019)]{loshchilov2019adamw}
+Ilya Loshchilov and Frank Hutter.
+\newblock Decoupled weight decay regularization.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2019.
+\newblock URL \url{https://arxiv.org/abs/1711.05101}.
+
+\bibitem[Nesterov(1983)]{nesterov1983method}
+Yurii Nesterov.
+\newblock A method for unconstrained convex minimization problem with the rate
+  of convergence {$O(1/k^2)$}.
+\newblock \emph{Doklady Akademii Nauk SSSR}, 269\penalty0 (3):\penalty0
+  543--547, 1983.
+
+\bibitem[Omidi et~al.(2026)Omidi, He, Gsponer, and Syed]{omidi2026metalica}
+Alireza Omidi, Jiajun He, J{\"o}rg Gsponer, and Saifuddin Syed.
+\newblock {METALICA}: {METAdynamics} and {repLICA} exchange for enhanced
+  diffusion sampling, 2026.
+\newblock URL \url{https://arxiv.org/abs/2609.17823}.
+\newblock arXiv:2609.17823.
+
+\bibitem[Park et~al.(2024)Park, Frans, Eysenbach, and Levine]{park2024ogbench}
+Seohong Park, Kevin Frans, Benjamin Eysenbach, and Sergey Levine.
+\newblock {OGBench}: Benchmarking offline goal-conditioned {RL}, 2024.
+\newblock URL \url{https://arxiv.org/abs/2410.20092}.
+\newblock arXiv:2410.20092; ICLR 2025.
+
+\bibitem[Polyak(1964)]{polyak1964heavyball}
+Boris~T. Polyak.
+\newblock Some methods of speeding up the convergence of iteration methods.
+\newblock \emph{USSR Computational Mathematics and Mathematical Physics},
+  4\penalty0 (5):\penalty0 1--17, 1964.
+\newblock \doi{10.1016/0041-5553(64)90137-5}.
+
+\bibitem[Querol et~al.(2026)Querol, Hayashi, and Nagahara]{querol2026ceqm}
+Lorenzo~S. Querol, Hiroshi Hayashi, and Hideo Nagahara.
+\newblock Give me a brake! bridging implicit and explicit energy landscapes
+  with conformal equilibrium matching, 2026.
+\newblock URL \url{https://arxiv.org/abs/2611.36846}.
+\newblock arXiv:2611.36846.
+
+\bibitem[Rodriguez et~al.(2026)Rodriguez, Kim, Guo, and Du]{rodriguez2026ems}
+Adrian Rodriguez, Angelica Kim, Yunhui Guo, and Yilun Du.
+\newblock Unifying reasoning and planning through energy minimization, 2026.
+\newblock URL \url{https://arxiv.org/abs/2612.07853}.
+\newblock arXiv:2612.07853.
+
+\bibitem[V{\'e}lez~Garc{\'i}a et~al.(2025)V{\'e}lez~Garc{\'i}a, Cazorla, and
+  Pomares]{velezgarcia2025pad}
+Carlos V{\'e}lez~Garc{\'i}a, Miguel Cazorla, and Jorge Pomares.
+\newblock Planning as descent: Goal-conditioned latent trajectory synthesis in
+  learned energy landscapes, 2025.
+\newblock URL \url{https://arxiv.org/abs/2512.17846}.
+\newblock arXiv:2512.17846.
+
+\bibitem[Wang and Du(2025)]{wang2025eqm}
+Runqian Wang and Yilun Du.
+\newblock Equilibrium matching: Generative modeling with implicit energy-based
+  models, 2025.
+\newblock URL \url{https://arxiv.org/abs/2510.02300}.
+\newblock arXiv:2510.02300.
+
+\bibitem[Wang and Bajaj(2026)]{wang2026shape}
+Yi~Wang and Chandrajit Bajaj.
+\newblock When descent is too stable: Event-triggered hamiltonian learning to
+  optimize, 2026.
+\newblock URL \url{https://arxiv.org/abs/2605.06868}.
+\newblock arXiv:2605.06868.
+
+\bibitem[Xie et~al.(2026)Xie, Winkler, Sun, Lewis, Foster, Jim{\'e}nez~Luna,
+  Hempel, Gastegger, Chen, Zaporozhets, Clementi, Bishop, and
+  No{\'e}]{xie2026metadiff}
+Yu~Xie, Ludwig Winkler, Lixin Sun, Sarah Lewis, Adam~E. Foster, Jos{\'e}
+  Jim{\'e}nez~Luna, Tim Hempel, Michael Gastegger, Yaoyi Chen, Iryna
+  Zaporozhets, Cecilia Clementi, Christopher~M. Bishop, and Frank No{\'e}.
+\newblock Enhanced diffusion sampling: Efficient rare event sampling and free
+  energy calculation with diffusion models, 2026.
+\newblock URL \url{https://arxiv.org/abs/2602.16634}.
+\newblock arXiv:2602.16634.
+
+\bibitem[Zheng and Mei(2025)]{zheng2025mapf}
+Dongzhe Zheng and Wenjie Mei.
+\newblock Memory-augmented potential field theory: A framework for adaptive
+  control in non-convex domains, 2025.
+\newblock URL \url{https://arxiv.org/abs/2509.19672}.
+\newblock arXiv:2509.19672; NeurIPS 2025.
+
+\end{thebibliography}

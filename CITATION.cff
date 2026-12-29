@@ -1,18 +1,20 @@
 cff-version: 1.2.0
-message: "If you use this software or theoretical analysis, please cite it as below."
-title: "Hill-or-Jump: Separating Nonlocal Barrier Crossing from Persistent Landscape Reshaping in Learned-Energy Planning"
+message: "If you use this software, Lean 4 formalization, or confirmatory benchmark in your research, please cite it as below."
 type: software
+title: "Hill-or-Jump: Separating Nonlocal Barrier Crossing from Persistent Landscape Reshaping in Learned-Energy Planning"
 authors:
-  - family-names: Iancu
-    given-names: Andrei-Anton
+  - family-names: "Iancu"
+    given-names: "Andrei-Anton"
+    affiliation: "Faculty of Mathematics and Computer Science, Babeș-Bolyai University, Cluj-Napoca, Romania"
+    email: "andrei.iancu111@gmail.com"
 repository-code: "https://github.com/iancuuandrei/hill-or-jump"
 license: MIT
-year: 2026
+date-released: "2026-12-29"
 keywords:
-  - energy-based-models
-  - equilibrium-matching
+  - energy-based models
+  - equilibrium matching
   - metadynamics
-  - trajectory-planning
-  - ogbench
-  - cpp20
-  - pytorch
+  - trajectory planning
+  - lean4
+  - formal verification
+  - counterfactual cloning

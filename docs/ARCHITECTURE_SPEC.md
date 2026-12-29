@@ -1,6 +1,6 @@
 # Architecture Specification — `hill-or-jump`
 
-> **TL;DR:** Engineering specification for the C++20/OpenMP continuous geometry engine, the factored SE(2)-invariant `EnergyTransformer`, the permutation-equivariant `BarrierGeometryNet`, the 5-branch `Crucial Cloning Test`, and strict oracle/wall-clock budget accounting. For a 30-second plain-English overview, start at [`README.md`](../README.md).
+> **Scope:** Engineering specification for the C++20/OpenMP continuous geometry engine, the factored SE(2)-invariant `EnergyTransformer`, the permutation-equivariant `BarrierGeometryNet`, the 8-branch Crucial Cloning Test, and unified oracle/wall-clock budget accounting. For confirmatory results and repository navigation, see [`README.md`](../README.md) and [`paper/main.pdf`](../paper/main.pdf).
 
 The central experimental question governs every design choice below:
 

@@ -19,6 +19,7 @@ data/cache/
 checkpoints/
 runs/
 results/smoke_v2/
+results/run_paper/
 results/*/shards/
 results/*/checkpoints/
 results/shards/

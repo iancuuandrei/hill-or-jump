@@ -2,10 +2,11 @@
 
 # Hill-or-Jump
 
-**Escape or Memory? Separating Nonlocal Barrier Crossing from Persistent Landscape Reshaping in Learned-Energy Planning**
+**Separating Nonlocal Barrier Crossing from Persistent Landscape Reshaping in Learned-Energy Planning**
 
-*A formal math + C++20/CUDA-Graph research suite testing whether energy-based planners actually need persistent trap memory — or just a smart jump.*
+*34 machine-checked Lean 4 theorems (`0 sorry`) · 3-seed `960k`-param gauge-anchored `EqM+EMS` (`100.0%` negative ranking, Gate G2 `3/3`) · `2,048` OOD scenes (`1,536` roots) · Calibrated wall-clock Budget B · Haar `O(16)` audit · `2,048` return-eligible 8-branch Crucial Cloning forks*
 
+[![Paper PDF](https://img.shields.io/badge/Paper-Preprint%20PDF-B31B1B?logo=adobeacrobatreader&logoColor=white)](paper/main.pdf)
 [![CI](https://github.com/iancuuandrei/hill-or-jump/actions/workflows/ci.yml/badge.svg)](https://github.com/iancuuandrei/hill-or-jump/actions/workflows/ci.yml)
 [![Lean 4](https://img.shields.io/badge/Lean%204-34%20Theorems%20%C2%B7%200%20sorry-6B46C1)](lean/HillOrJump/VerifyAxioms.lean)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/iancuuandrei/hill-or-jump/blob/main/notebooks/colab_autopilot.ipynb)
@@ -16,210 +17,158 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f)](LICENSE)
 
 <p>
-  <a href="#the-idea-in-30-seconds"><strong>30-Second Overview</strong></a> &nbsp;&middot;&nbsp;
-  <a href="#how-it-works"><strong>How It Works</strong></a> &nbsp;&middot;&nbsp;
-  <a href="#key-mathematical-insights"><strong>Key Insights</strong></a> &nbsp;&middot;&nbsp;
-  <a href="#speed--engineering"><strong>Speed &amp; Engine</strong></a> &nbsp;&middot;&nbsp;
+  <a href="#confirmatory-findings"><strong>Findings</strong></a> &nbsp;&middot;&nbsp;
+  <a href="#formal-theory--lean-4-verification"><strong>Theory &amp; Lean 4</strong></a> &nbsp;&middot;&nbsp;
+  <a href="paper/main.pdf"><strong>Paper (PDF)</strong></a> &nbsp;&middot;&nbsp;
+  <a href="#end-to-end-ood-benchmark-budget-a--budget-b"><strong>OOD Benchmark</strong></a> &nbsp;&middot;&nbsp;
+  <a href="#counterfactual-8-branch-crucial-cloning"><strong>Crucial Cloning</strong></a> &nbsp;&middot;&nbsp;
   <a href="#quickstart"><strong>Quickstart</strong></a> &nbsp;&middot;&nbsp;
-  <a href="#reading-guide"><strong>Docs Map</strong></a>
+  <a href="#documentation-map"><strong>Docs</strong></a>
 </p>
 
 </div>
 
 ---
 
-## The Idea in 30 Seconds
+## Confirmatory Findings
 
-Imagine a robot planning a smooth path around walls using a learned **energy landscape** — like a marble rolling downhill toward a valid, collision-free path.
+Energy-based continuous planners trained via Equilibrium Matching (`EqM`, Wang & Du, `arXiv:2510.02300`) and Energy Minimization Search (`EMS`, Rodriguez et al., `arXiv:2612.07853`) descend a frozen scalar energy $E_\theta(x, z)$ at inference time, stalling in false local minima inside non-convex obstacle traps even when valid collision-free trajectories possess strictly lower learned energy. Inference-time landscape reshaping methods (`MAPF`, `SHAPE`, metadynamics-guided samplers) combine two causally distinct operations: **nonlocal barrier crossing** (`Probe-and-Jump`, $H_2$) and **persistent anisotropic repulsive memory** (`Neural Metadynamics`, $H_1$ / $S_3$).
 
-Standard energy-based planners (**EqM**, **EMS**, **PaD**) freeze that landscape at test time. When the robot hits a **U-shaped trap** or a dead-end corridor, the marble rolls into a false valley and **gets stuck forever**.
+**`hill-or-jump`** decouples both mechanisms formally and empirically across a locked 7-stage confirmatory protocol ([`configs/paper.yaml`](configs/paper.yaml), config SHA-256 `cd81fdc5...`, archived summary [`results/paper_summary.json`](results/paper_summary.json), SHA-256 `7fb943ac...`):
 
-Recent methods fix this by pushing the marble out *and* dropping a repulsive "hill" (metadynamics memory) on the failed trap. **But that mixes two completely different ideas together:**
+1. **Nonlocal barrier probing drives the primary escape jump ($H_2$):** Across `2,048` OOD test scenes (`1,536` independent roots × `3` energy seeds = `6,144` trials/arm, matched `256`-call oracle budget), memoryless `probe_and_jump` beats **all 5 frozen-landscape baselines** individually (`+8.76` to `+41.42 pp`, Holm $p_H = 0.0006$, positive on `3/3` seeds) and retains `+35.39 pp` ($p_H = 0.0002$) under arbitrary Haar-random $O(16)$ latent rotations with zero degradation vs. $Q = I$ (`+1.02 pp`, $p_H = 0.692$). *(Qualified transparently by automated Stage 3 validation flags `G3`/`RandInit`; see [`paper/CLAIM_AUDIT.md`](paper/CLAIM_AUDIT.md).)*
+2. **Persistent anisotropic memory adds a statistically verified end-to-end gain ($S_3$ & Wall-Clock Budget B):** `neural_metadynamics` (`53.84 ± 10.73%`, #1 on **all 3 seeds**: `59.96% / 41.46% / 60.11%`) beats **all 7 comparators** at $p_H = 0.0009$, including **`+2.90 pp`** (`Holm [+1.51, +4.28]`, $p_{\mathrm{sign}} = 4.03 \times 10^{-12}$) over `probe_and_jump` and **`+2.55 pp`** (`Holm [+1.62, +3.55]`, $p_{\mathrm{sign}} = 7.97 \times 10^{-17}$) over `learned_probe_and_jump` (identical `BarrierGeometryNet` probe selector, differing solely in persistent anisotropic ridges). Under calibrated real wall-clock Budget B (`2,063.6 ms`, `128` OOD scenes), `neural_metadynamics` reaches **`59.38%`** in **`1,698 ms`** vs. `18.75%` in `2,435 ms` for the best frozen baseline (`ems_restarts`: `+40.6 pp` in `30%` less wall time).
+3. **Counterfactual 8-branch Crucial Cloning exposes the exact mechanism ($H_1$, $S_1$, Return Suppression):** Forking exact solver snapshots at the first FP64 L-BFGS-B-certified basin crossing (`100.0%` origin convergence, `0.0%` null false crossings, `1,536` return-eligible `learned_eqm` forks / `1,004` roots + `512` `analytic` roots):
+   - Persistent aligned ridges cut **origin-basin return** by **`-10.84 pp`** (`5.73%` `keep` vs. `16.73%` `erase`, `Holm [-13.68, -8.05]`, $p_{\mathrm{sign}} = 2.78 \times 10^{-26}$, `66%` relative drop), beating both spatially rotated `sham` (`-7.75 pp`, $p_{\mathrm{sign}} = 7.68 \times 10^{-16}$) and same-center, orientation-rotated `sham_local` (`-5.38 pp`, $p_{\mathrm{sign}} = 8.02 \times 10^{-10}$).
+   - Location specificity is confirmed on post-crossing solve rate (**$S_1$ `keep − sham`**: **`+2.24 pp`**, `Holm [+0.10, +4.38]`, $p_H = 0.0396$; `+2.98 pp`, $p_H = 0.0012$ across all `1,145` crossed roots).
+   - Pooled single-fork **$H_1$ `keep − erase`** post-crossing solve rate is **`+0.81 pp`** (`90% CI [-0.46, +2.08]` $\subset [-3, +3]\text{ pp}$ equivalence) because `67.0%` (`1,029/1,536`) of forks occur on `nested_s_corridor` (`0.0%` solve across all 13 arms even as origin return drops from `17.9%` to `6.1%`). On smooth `analytic` controls (`512` roots), `keep` incurs **`-3.12 pp`** narrow-corridor interference ($p_H = 0.0290$, empirically confirming Theorem 2(v)), partially repaired by `fisher_adaptive` (`+2.54 pp`, $p_{\mathrm{sign}} = 0.0470$).
 
-1. **Jump (`Probe-and-Jump` — H2):** Look beyond the local walls, spot a lower valley on the other side, and jump over the barrier.
-2. **Hill (`Neural Metadynamics` — H1):** After jumping, *keep* a directional repulsive ridge over the old trap so the planner doesn't roll back into it later.
-3. **Adaptive Forgetting (`Sign-Gate` & `Fisher-Adaptive` — H3):** Dynamically modulate each memory's strength $\lambda_j(t) \in [0, 1]$ online — retaining full repulsion against trap return while shutting off interference inside narrow forward corridors.
-
-**`hill-or-jump` cleanly separates all three.** We derive and **machine-check 34 theorems in Lean 4**, build certified trap environments where local math is provably blind, and introduce the **8-Branch Crucial Cloning Test** — cloning the solver at the exact instant it escapes a trap into 8 parallel worlds sharing identical noise to measure *when* an energy-based planner should retain, modify, or forget previous failures.
-
-```mermaid
-flowchart LR
-    A["1. Robot stalls in a trap\n(Frozen Energy E)"] --> B["2. Nonlocal Probes\n(Look past local walls)"]
-    B --> C{"3. Escape Strategy"}
-    C -->|"Memoryless (H2)"| D["Jump Only\n(Probe-and-Jump)"]
-    C -->|"Fixed Schedule (H1)"| E["Jump + Directional Ridge\n(Keep / Constant)"]
-    C -->|"Online Control (H3)"| G["Adaptive Forgetting\n(Sign-Gate · Fisher-Adaptive)"]
-    G --> F["4. 8-Branch Crucial Cloning\nFork at exact crossing:\nErase · Keep · Constant · Sham\nSham-Local · Tabu · Adaptive · Fisher"]
-```
-
-> **Project status:** All **34 Lean 4 theorems** (`0 sorry`, standard axioms only), FP64 numerical verification certificates, C++20/OpenMP verifiers, CUDA-Graph training kernels (**37× local speedup**), and the full automated test suite pass (`ruff=0`, `mypy=0`). Full multi-seed Colab GPU runs (`configs/paper.yaml`) and live `OGBench` MuJoCo rollouts are ready to launch via the single-click Colab notebook below — we publish **zero premature empirical claims** before locked confirmatory execution (see [`paper/CLAIM_AUDIT.md`](paper/CLAIM_AUDIT.md)).
+![Matched oracle-work OOD benchmark across 13 solver arms](results/figures/fig2_smoke_benchmark.png)
 
 ---
 
-## How It Works
+## Formal Theory & Lean 4 Verification
 
-The system combines **two compact neural networks** (~1.01M total parameters in the paper preset) with an exact **C++20 continuous collision verifier**:
+**34 core theorems** across nonlocal escape geometry, low-rank Morse-index control, coupled-valley persistence, $\SE$ equivariance, and adaptive forgetting are **machine-checked in Lean 4** ([`lean/HillOrJump/`](lean/HillOrJump/) — `0 sorry`, standard axioms only, audited via [`VerifyAxioms.lean`](lean/HillOrJump/VerifyAxioms.lean)). Continuum ODE/SDE, implicit-function-theorem, and nonparametric asymptotic statements are derived analytically in [`docs/MATHEMATICAL_MODEL.md`](docs/MATHEMATICAL_MODEL.md) and verified numerically in FP64 in [`tests/test_theory.py`](tests/test_theory.py); they are not claimed as Lean-formalized.
 
-| Piece | Size | Plain-English Job |
-| :--- | :---: | :--- |
-| **`EnergyTransformer`** | **~1.0M params** (`paper`) / `187k` (`dev`) | Scores any candidate path: **low energy** = smooth & collision-free, **high energy** = hits a wall. Trained with Equilibrium Matching (`EqM`) + contrastive negatives (`EMS`). |
-| **`BarrierGeometryNet`** | **~52k params** | Wakes up only when descent stalls. Reads multi-radius probes across the landscape and predicts **where to jump** + **how wide/tall/long-lived** the memory ridge should be. |
-| **C++20 + OpenMP Engine** | Zero dependencies | Exact continuous FP64 collision checking (capsules, oriented walls, `4x4` maze boxes, 6-DOF robot arm), multi-modal RRT-Connect dataset generation, and stratified bootstrap stats. |
-| **External Benchmark** | `OGBench PointMaze` | Evaluates the exact same planner on real public `pointmaze-{medium,large,giant}-stitch-v0` mazes (`4x4` box verifier + MuJoCo P-controller + A* ceiling). |
+| Lean 4 Module | Theorems (`0 sorry`) | Core Results Established | Manuscript Reference |
+| :--- | :---: | :--- | :--- |
+| [`EscapeThreshold.lean`](lean/HillOrJump/EscapeThreshold.lean) | `11` | $3$-jet indistinguishability on $E_b(u) = \frac{\kappa}{2}u^2 e^{-u^2/b^2}$; exact Lambert $W_{-1}$ critical width ratio $\rho_c(\alpha) = [2(1+D_\alpha)]^{-1/2}$ ($\rho_c(1.5) = 0.3960$); spurious interior minimum $u_1 < b$; impossibility of uniform one-shot local rules; Golden-Ratio minimum-height hill ($\sigma/b = (\sqrt{2}\varphi)^{-1} \approx 0.4370$, height ratio $e^\varphi/\varphi^3 \approx 1.1905$); decay lifetime bound | Theorem 1, Corollaries 1–2 |
+| [`AnisotropicHill.lean`](lean/HillOrJump/AnisotropicHill.lean) | `7` | Haynsworth inertia additivity $n_-(H - aLL^\top) = n_-(I_r - aL^\top H^{-1}L) \le r$; localized low-rank threshold $a < \sigma_\perp^2 \lambda_{\min}(H)$; zero transverse force & exact angular deflection bound $\tan\angle(w, v) = \|(H_{\perp\perp}-\mu_1 I)^{-1}h_\perp\|$; separable nonlocal probe decidability | Theorem 2, Proposition 1(b) |
+| [`PersistenceAndEqM.lean`](lean/HillOrJump/PersistenceAndEqM.lean) | `9` | Memoryless $2$-cycle impossibility; critical retention amplitude bounds $a_c$; narrow-passage equilibrium window $\rho_c(\alpha) b < \sigma \le \sigma_{\max}$; \EqM{} target & contrastive margin bound; exact $\SE$ invariance of canonical waypoint–obstacle features; Boltzmann Fisher information identity $I(\lambda) = \beta^2 \mathrm{Var}_{p_\lambda}[B] \ge 0$ | Theorem 4(ii)/(iii)/(v), Proposition 2 |
+| [`AdaptiveForgetting.lean`](lean/HillOrJump/AdaptiveForgetting.lean) | `7` | Pathwise dominance of directional sign gate $\lambda_j^*(z) = \mathbf{1}[\langle f_j(z), \hat{t}\rangle \ge 0]$ along 1D monotone route coordinates with shared noise; failure of every constant and rapid-arrival exponential schedule when $\lambda_{\mathrm{corr}} \le \lambda_{\mathrm{guard}} < 1$ | Theorem 5 ($H_3$) |
 
----
-
-## Key Mathematical Insights & Lean 4 Verification
-
-You don't need to wade through dense proofs to grasp the 6 core results. **34 core theorems** across Theorems 1.1–2.5 and Propositions 3.2, 4.2–4.6 are **machine-checked in Lean 4** ([`lean/HillOrJump/`](lean/HillOrJump/) — `0 sorry`, standard axioms only, checked in CI), and every analytical formula is numerically verified in FP64 in [`tests/test_theory.py`](tests/test_theory.py) (see [`docs/MATHEMATICAL_MODEL.md`](docs/MATHEMATICAL_MODEL.md) for the exact scope of Lean-formalized vs. continuum results):
-
-| # | Result | Plain-English Takeaway | Lean 4 Module |
-| :-: | :--- | :--- | :--- |
-| **1** | **Local instability ≠ escape** | Making a trap locally unstable with a narrow hill just creates a **second smaller pit** right in front of the wall. The hill must be at least **~40%** as wide as the barrier distance (`0.396` at curvature ratio `1.5`), and no single-shot rule using only local gradient/Hessian can know that distance. | [`EscapeThreshold.lean`](lean/HillOrJump/EscapeThreshold.lean) (Thm 1.1) |
-| **2** | **The Golden-Ratio hill** | The smallest possible hill that still guarantees escape over a barrier has width **`43.7%`** of the barrier distance and height **`1.19x`** the barrier height — an exact Golden Ratio optimum. | [`EscapeThreshold.lean`](lean/HillOrJump/EscapeThreshold.lean) (Cor 1.2–1.3) |
-| **3** | **Ridges beat blobs** | A **rank-1 ridge** opens at most **1** escape direction without corrupting the rest of the energy landscape. An isotropic "blob" destabilizes every direction at once and can destroy nearby valid corridors. | [`AnisotropicHill.lean`](lean/HillOrJump/AnisotropicHill.lean) (Thm 1.4, Prop 3.2(3)) |
-| **4** | **When memory actually matters** | Under pure deterministic gradient descent without coupling, once you escape a single trap you don't roll back in. Keeping the hill helps under **noise, momentum, or multi-trap mazes** — and if the hill is too wide, it blocks narrow passages. | [`PersistenceAndEqM.lean`](lean/HillOrJump/PersistenceAndEqM.lean) (Thm 2(ii)/(iii.3)/(v)) |
-| **5** | **Adaptive forgetting dominates (theory + exploratory H3)** | Along a 1D monotone route coordinate with shared noise and narrow/re-intersecting corridors, *no* constant retention works (`erase` returns to Trap A; `constant` blocks the corridor). A **directional sign gate** $\lambda^* = \mathbf{1}[\langle f_j, \hat t \rangle \ge 0]$ pathwise dominates every fixed schedule, and Fisher information $I(\lambda) = \beta^2 \mathrm{Var}_{p_\lambda}[B] \ge 0$ governs sensitivity. | [`AdaptiveForgetting.lean`](lean/HillOrJump/AdaptiveForgetting.lean) (Thm 2.5), [`PersistenceAndEqM.lean`](lean/HillOrJump/PersistenceAndEqM.lean) (Prop 4.6) |
-| **6** | **Why trained energies still trap GD** | Multi-modal equilibrium vector fields are generally not pure gradients (`CEqM`), and finite neural networks can still trap gradient descent even when valid solutions have lower energy — which our automated **Gate G2** checks before any memory experiment runs. | [`PersistenceAndEqM.lean`](lean/HillOrJump/PersistenceAndEqM.lean) (Prop 4.2(1), 4.3 margin, 4.4, 4.5(1)) |
-
-![Nonlocal barrier geometry phase diagram and exact critical width ratio](results/figures/fig1_nonlocal_barrier_phase.png)
-
-*How to read Figure 1:* **Panel A** shows three barriers that look *100% identical* at the bottom of the pit (`u = 0`) up to 3rd derivatives, yet have completely different wall distances. **Panel B** shows how a narrow hill (`0.28`) traps the marble in a fake pit before the wall, while a wide-enough hill (`0.55`) rolls cleanly over. **Panel C** maps the exact analytical escape boundary and Golden-Ratio minimum-height point.
-
-<details>
-<summary><strong>Expand exact closed-form equations (GitHub-safe math)</strong></summary>
-
-1. **Exact escape width threshold (Theorem 1.1):** On the 3-jet-identical barrier family $E_b(u) = \frac{\kappa}{2} u^2 e^{-u^2/b^2}$ with Gaussian hill $V(u) = \alpha \kappa \sigma^2 e^{-u^2/(2\sigma^2)}$ ($\alpha > 1$), monotone descent across $(0, b]$ holds if and only if:
-
-```math
-\frac{\sigma}{b} > \rho_c(\alpha) := \big[2(1 + D_\alpha)\big]^{-1/2}, \qquad D_\alpha = -W_{-1}\left(-\frac{1}{e \alpha}\right)
-```
-
-At $\alpha = 1.5$, $\rho_c(1.5) = 0.3959761556$.
-
-2. **Golden-Ratio minimum-height hill (Corollary 1.2):** With $\varphi = (1 + \sqrt{5}) / 2$:
-
-```math
-\frac{\sigma}{b} = \frac{1}{\sqrt{2} \varphi} \approx 0.4370, \qquad \alpha = \frac{e^{\varphi - 1}}{\varphi} \approx 1.1466, \qquad \frac{\text{hill height}}{\Delta E} = \frac{e^{\varphi}}{\varphi^3} \approx 1.1905
-```
-
-3. **Morse-index control (Theorem 1.4 & Localized Corollary):** For a pure rank $r$ ridge $\Lambda = L L^\top$ at a nondegenerate minimum with Hessian $H \succ 0$:
-
-```math
-n_{-}(H - a L L^\top) = n_{-}(I_r - a L^\top H^{-1} L) \le r
-```
-
-For a localized hill $\Lambda = L L^\top + \sigma_{\perp}^{-2} I$ with $H' = H - a \sigma_{\perp}^{-2} I$ nonsingular:
-
-```math
-n_{-}(H_{\text{new}}) = n_{-}(H') + n_{-}\left(I_r - a L^\top (H')^{-1} L\right) \le n_{-}(H') + r
-```
-
-</details>
+![Exact 3-jet barrier family, spurious interior minimum, and Golden-Ratio escape phase diagram](results/figures/fig1_nonlocal_barrier_phase.png)
 
 ---
 
-## Causal Controls & Built-In Integrity
+## End-to-End OOD Benchmark (Budget A & Budget B)
 
-To avoid classic ML evaluation pitfalls (axis shortcuts, weak baselines, stale gradients, or fake basin crossings), the codebase enforces **6 hard causal safeguards** — all locked in as permanent automated tests in [`tests/test_audit_regressions.py`](tests/test_audit_regressions.py):
+All `3` `EnergyTransformer` seeds (`959,620` parameters, $20{,}000$ updates, $B=256$, gauge-anchored `EqM+EMS` loss) reached **`100.0%` verified-negative ranking accuracy**, pinned positive energy ($E^+ = 0.0110$–$0.0119$, energy gap $2.77$–$3.11$), and **passed Gate G2 (`3/3` seeds: `76.8%`, `74.6%`, `80.3%` search failures, raw & L-BFGS-B quenched identical)**. `BarrierGeometryNet` (`~52k` parameters) achieved `56.1%` held-out validation direction accuracy and `75.4%` radius accuracy.
 
-- **Certified `Geometric Twins`:** Paired traps that are **bit-for-bit identical** inside a radius-`0.08` ball (FP64 verified: `|dE| = 0`, `||dg|| = 0`, `||dH|| = 0`) yet have opposite open exits outside — plus zero corner bypass at *any* rotation angle.
-- **Strictly Convex Cloning Sanity Check:** Our deterministic bounded FP64 **L-BFGS-B** basin detector guarantees **0 false crossings** on a single-well quadratic $E(z) = \frac{1}{2}\lVert z \rVert^2$.
-- **8-Branch Crucial Cloning Fork:** At the first certified basin crossing with active deposited memory, we rebase instantaneous amplitude cleanly and clone the exact solver state into **8 parallel continuations** sharing identical random noise and post-crossing work budget:
-  1. `erase` — delete memory immediately
-  2. `keep` — predetermined exponential decay
-  3. `constant` — retain crossing-time amplitude without decay
-  4. `sham` — rotate memory randomly around the crossing point (same norm/energy, wrong direction)
-  5. `sham_local` — keep exact trap centers fixed, rotate *only* the ridge direction
-  6. `tabu` — swap ONLY the bias to explicit centroid repulsion (identical probing & budget!)
-  7. `adaptive` — Theorem 2.5 directional sign-gated adaptive forgetting ($\lambda_j(t) \in \lbrace 0, 1 \rbrace$)
-  8. `fisher_adaptive` — route-event Fisher-controlled soft retention ($\lambda_j(t) \in [0.02, 0.98]$)
-- **Automated Gate G2 & Anti-Memorization:** Automatically verifies that $\ge 70\%$ of gradient-descent failures are *search failures* (a valid path truly has lower energy than the stuck state) and checks nearest-neighbor trajectory copying (`NN-Retrieval`).
-- **No Silent Fallbacks:** `neural_metadynamics`, `learned_probe_and_jump`, and `evolved_nmd` raise an explicit error if their trained checkpoint/evolved artifact is missing; non-learned heuristics are labeled honestly (`heuristic_anisotropic`, `event_triggered_heavy_ball`).
-- **6 Controlled Families + `OGBench PointMaze`:** Train/val on `narrow_passage`, `deceptive_corridor`, `asymmetric_trap`; test OOD on `u_trap_rotated`, `nested_s_corridor`, `geometric_twins` — plus external validation on **`pointmaze-{medium,large,giant}-stitch-v0`** (verified 100% by our exact C++20 `4x4` box collision kernel) and a `6-DOF planar arm` track.
+Evaluated strictly out-of-distribution on `2,048` scenes (`1,536` independent roots: `512` `u_trap_rotated`, `512` `nested_s_corridor`, `512` `geometric_twins` pairs = `1,024` scenes) at matched oracle work ($W = N_E + N_G + 2 N_{\mathrm{HVP}} \le 256$) and calibrated real wall-clock Budget B (`2,063.6 ms`, `128` scenes):
+
+| Solver Arm | Learned EqM (3s Mean ± SD) | Seeds `[11 / 23 / 47]` | Work Used | Twins / U-Trap / Nested | Analytic (256) | Budget B Lrn. (Wall ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`neural_metadynamics`** (`NMD`) | **`53.84 ± 10.73%`** | **`[60.0 / 41.5 / 60.1]`** | `199.7` | **`71.3` / `72.8` / `0.0%`** | `24.37%` | **`59.38%`** (`1,698`) |
+| `adaptive_nmd` | `51.48 ± 10.46%` | `[54.7 / 39.8 / 60.0]` | `184.7` | `64.1` / **`77.8`** / `0.0%` | `36.91%` | `53.12%` (`1,619`) |
+| `learned_probe_and_jump` (`LPJ`) | `51.19 ± 9.24%` | `[56.2 / 40.5 / 56.9]` | `203.8` | `68.3` / `68.1` / `0.0%` | `24.37%` | `54.69%` (`1,765`) |
+| `heuristic_anisotropic` | `51.12 ± 10.39%` | `[54.5 / 39.5 / 59.4]` | `185.5` | `63.9` / `76.6` / `0.0%` | `37.45%` | `55.47%` (`1,589`) |
+| `fisher_adaptive_nmd` | `50.93 ± 10.80%` | `[54.6 / 38.8 / 59.4]` | `185.2` | `63.6` / `76.4` / `0.0%` | `37.26%` | `53.12%` (`1,626`) |
+| `probe_and_jump` (`PJ`) | `50.88 ± 8.54%` | `[54.1 / 41.2 / 57.4]` | **`180.4`** | `68.1` / `67.3` / `0.0%` | **`37.60%`** | `46.88%` (`1,632`) |
+| `isotropic_metadynamics` | `37.71 ± 1.56%` | `[39.5 / 37.0 / 36.7]` | `211.0` | `49.8` / `51.2` / `0.0%` | `22.71%` | `30.47%` (`2,210`) |
+| `event_triggered_heavy_ball` | `36.59 ± 2.20%` | `[36.4 / 34.5 / 38.9]` | `227.7` | `37.2` / `71.8` / `0.1%` | `23.54%` | `17.97%` (`2,455`) |
+| `explicit_tabu` | `31.14 ± 0.99%` | `[31.4 / 31.9 / 30.0]` | `227.8` | `34.0` / `56.5` / `0.0%` | `23.00%` | `24.22%` (`2,315`) |
+| `ems_ula` | `25.31 ± 3.84%` | `[25.5 / 29.1 / 21.4]` | `234.2` | `35.7` / `29.8` / `0.0%` | `23.93%` | `17.19%` (`2,432`) |
+| `ems_nag` | `12.68 ± 14.24%` | `[5.8 / 29.1 / 3.2]` | `246.8` | `16.7` / `17.4` / `0.0%` | `24.17%` | `6.25%` (`2,475`) |
+| `ems_restarts` | `11.64 ± 2.68%` | `[10.9 / 14.6 / 9.4]` | `241.9` | `10.6` / `25.4` / `0.0%` | `37.01%` | `18.75%` (`2,435`) |
+| `ems_gd` | `2.78 ± 0.98%` | `[3.7 / 2.9 / 1.8]` | `252.5` | `0.0` / `11.1` / `0.0%` | `21.68%` | `2.34%` (`2,528`) |
+
+**Root-Clustered Paired Contrasts (`n = 1,536` independent roots, `10,000` stratified bootstrap replicates, Holm-adjusted):**
+- **$H_2$ (`probe_and_jump` vs. all 5 frozen baselines, `learned_eqm`):** `+41.42 pp` vs. `ems_gd`, `+33.78 pp` vs. `ems_nag`, `+33.14 pp` vs. `ems_restarts`, `+23.29 pp` vs. `ems_ula`, **`+8.76 pp`** vs. `event_triggered_heavy_ball` (all `p_H = 0.0006`, positive `3/3` seeds).
+- **$S_3$ (`neural_metadynamics` vs. all 7 comparators, `learned_eqm`):** **`+2.55 pp`** (`Holm [+1.62, +3.55]`, `p_sign = 7.97e-17`) vs. identical-selector `learned_probe_and_jump`, **`+2.90 pp`** (`Holm [+1.51, +4.28]`, `p_sign = 4.03e-12`) vs. `probe_and_jump`, **`+11.65 pp`** vs. `heavy_ball`, **`+44.31 pp`** vs. `ems_gd` (`7/7` supported, `p_H = 0.0009`).
+- **Haar $O(16)$ Representation Audit (`192` scenes × `4` random orthogonal draws = `768` trials, `160` roots):** `learned_eqm` `haar_probe_vs_gd = +35.39 pp` (`Holm [+30.55, +40.16]`, `p_H = 0.0002`), `haar_vs_qi = +1.02 pp` (`p_H = 0.692`, exact $O(16)$ invariance; `adaptive_nmd` `50.52%` under Haar vs. `47.40%` at $Q=I$).
+
+![Root-clustered OOD contrast forest plots for H2 and S3](results/figures/fig6_h2_contrasts.png)
 
 ---
 
-## Speed & Engineering
+## Counterfactual 8-Branch Crucial Cloning
 
-Training `EqM + EMS` requires **strict FP32 second-order double-backward** (`create_graph=True`), which is notoriously slow in naive PyTorch. Three optimizations turned training from dispatch-bound to GPU-saturated — measured directly on an **RTX 5050 Laptop GPU (8.5 GB)**:
+Cloning Viability Gate passed on both energies (`analytic`: `99.5%` origin quench convergence, `512` return-eligible forks, `0.0%` null false crossings; `learned_eqm`: **`100.0%`** origin convergence, **`1,536` return-eligible forks across `1,004` independent roots**, `0.0%` null false crossings):
 
-| Workload | Naive Eager | Optimized (Factored Attn + CUDA Graphs + C++20) | Gain |
-| :--- | :---: | :---: | :---: |
-| **`dev` EqM+EMS (`187k` params, `B=32`)** | `922.4 ms/step` (`J=2`) | **`24.9 ms/step`** (`J=4`, `0.57 GB` VRAM) | **`37.0x` faster** |
-| **`paper` EqM+EMS (`960k` params, `B=256`, `J=4`)** | OOM / multi-sec | **`332.8 ms/step`** (`1.42 GB` VRAM, 8×32 microbatch) | Fits on 8 GB & Colab |
-| **C++20 RRT-Connect + Verified Negatives (`48` scenes)** | `~1.5 s` | **`0.043–0.218 s`** (`100%` verified negatives) | **`220–1,100 scenes/s`** |
+| Counterfactual Branch (`return_eligible` ONLY) | Learned EqM Solve (`1,536`) | Learned EqM Origin Return | Analytic Solve (`512`) | Analytic Origin Return |
+| :--- | :---: | :---: | :---: | :---: |
+| `erase` (delete memory at crossing) | `8.07%` | `16.73%` | **`13.87%`** | `16.99%` |
+| `keep` (exponential decay) | `8.59%` | **`5.73%`** | `10.74%` | `18.75%` |
+| `constant` (no decay) | `8.66%` | `6.18%` | `11.13%` | `19.73%` |
+| `sham` (rotated around crossing $z_c$) | `6.71%` | `13.67%` | `11.91%` | `18.55%` |
+| `sham_local` (fixed center, rotated ridge) | **`8.98%`** | `11.52%` | `12.70%` | `18.55%` |
+| `tabu` (explicit centroid repulsion) | `7.81%` | **`5.60%`** | `12.30%` | `17.58%` |
+| `adaptive` (Theorem 5 directional sign gate) | `8.66%` | `6.12%` | `10.55%` | `16.60%` |
+| `fisher_adaptive` (Proposition 2 soft gate) | **`8.98%`** | `5.86%` | `13.28%` | **`16.21%`** |
 
-<details>
-<summary><strong>How the 37x speedup works + full parameter ladder</strong></summary>
+- **Origin-basin return suppression (`learned_eqm`, `1,004` roots):** `keep − erase = -10.84 pp` (`Holm [-13.68, -8.05]`, `p_H = 0.0006`, `p_sign = 2.78e-26`); `keep − sham = -7.75 pp` (`p_sign = 7.68e-16`); `keep − sham_local = -5.38 pp` (`p_sign = 8.02e-10`).
+- **Post-crossing solve rate (`learned_eqm`, `1,004` roots):** **`S1_keep_vs_sham = +2.24 pp`** (`Holm [+0.10, +4.38]`, **`p_H = 0.0396`**, `p_sign = 0.0026`, **supported**); `H1_keep_vs_erase = +0.81 pp` (`90% CI [-0.46, +2.08]` within `±3 pp` equivalence; on solvable `u_trap_rotated` forks `n=243`, `erase = 51.0%` vs. `keep = 53.5%`, `adaptive = 54.7%`, `fisher_adaptive = 56.8%`, `sham = 42.4%`).
+- **Analytic narrow-corridor interference (`512` roots):** `H1_keep_vs_erase = -3.12 pp` (`Holm [-5.86, -0.39]`, `p_H = 0.0290`); `H3_fisher_vs_keep = +2.54 pp` (`95% CI [+0.39, +4.88]`, `p_sign = 0.0470`, `p_H = 0.221`).
 
-- **Exact 5D Attention Factoring:** Eliminates `[B, H, T, M, D]` relative-value tensors algebraically in [`energy_transformer.py`](src/neural_metadynamics/model/energy_transformer.py) without changing gradients or HVPs.
-- **Single `encode_scene()` Cache:** Obstacle tokens and per-block K/V projections are computed **once** per scene instead of 10× per step, and cached across all inference steps and probes.
-- **Whole-Step CUDA Graphs:** `micro_graph` + `update_graph` capture sampling, double-backward, fused AdamW, and `torch._foreach_` EMA with zero CPU-GPU syncs.
-- **Zero-Dependency C++20 + OpenMP Core ([`native/nmd_native.cpp`](native/nmd_native.cpp)):** Compiles in seconds on Windows and Colab Linux (`ABI 0x20000`) with content-hash caching and atomic swap.
+![8-branch Crucial Cloning post-crossing solve rate, origin-basin return suppression, and contrast forest plots](results/figures/fig5_crucial_cloning.png)
 
-| Model | Config | Exact Parameters |
-| :--- | :--- | :---: |
-| `EnergyTransformer` | `dev` (`w=64, L=3, H=4, ff=2`) | `186,989` |
-| `EnergyTransformer` | `paper` (`w=128, L=4, H=4, ff=3`) | `959,620` |
-| `EnergyTransformer` | `colab-large` (`w=256, L=6, H=8, ff=4`) | `5,629,010` |
-| `BarrierGeometryNet` | `hidden=64, rank=2` | `~52,000` |
-| `ArmEnergyTransformer` | `w=128, L=4, H=4` | `571,040` |
+---
 
-</details>
+## Systems Engineering & External Verification
+
+- **FP32 Double-Backward Optimization (`37.0×` speedup):** Exact 5D relative-value attention factoring in [`energy_transformer.py`](src/neural_metadynamics/model/energy_transformer.py), single `encode_scene()` obstacle K/V caching, and whole-step `micro_graph` + `update_graph` CUDA Graphs accelerate `dev` EqM+EMS training from `922.4 ms/step` to `24.9 ms/step` on an RTX 5050 Laptop GPU (`0.57 GB` VRAM) and sustain `7.50 steps/s` at `B = 256` on Colab A100 80GB (`paper`).
+- **Zero-Dependency C++20 + OpenMP Engine ([`native/nmd_native.cpp`](native/nmd_native.cpp)):** Exact FP64 continuous capsule/wall/4×4-AABB collision checking, multi-modal RRT-Connect synthesis (`100%` verified negatives), and stratified root-clustered bootstrapping (`ABI 0x20000`).
+- **External Geometry Verification (`OGBench PointMaze`):** Exact C++20 4×4 wall-box verification passed `100.0%` (`32/32` A* problems each) on `pointmaze-medium-stitch-v0` (`38` boxes), `pointmaze-large-stitch-v0` (`61` boxes), and `pointmaze-giant-stitch-v0` (`109` boxes). Live MuJoCo rollouts (`ogbench_installed: false`), `S4` shuffled geometry, `S5` CMA-ES plasticity, and `S7` 6-DOF planar arm scaling are explicitly deferred (zero claims made; see [`paper/CLAIM_AUDIT.md`](paper/CLAIM_AUDIT.md)).
 
 ---
 
 ## Quickstart
 
-### Option A — Single-Click Google Colab Autopilot (Recommended for `dev` & `paper`)
+### Option A — Reproducible Google Colab Pipeline (`dev` & `paper`)
 
-Open **[`notebooks/colab_autopilot.ipynb`](notebooks/colab_autopilot.ipynb)** — [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/iancuuandrei/hill-or-jump/blob/main/notebooks/colab_autopilot.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/iancuuandrei/hill-or-jump/blob/main/notebooks/colab_autopilot.ipynb) — [`notebooks/colab_autopilot.ipynb`](notebooks/colab_autopilot.ipynb) executes the full resumable 7-stage pipeline on L4 / A100 / H100 with Drive checkpointing and atomic Stage 6 shards.
 
-One resumable notebook handles everything end-to-end on L4 / A100 / H100 / Blackwell: Drive mount → clean clone → C++20 build → full automated test suite → GPU preflight → dataset shards (or Hugging Face Hub sync) → full 7-stage pipeline (`dev` or `paper`) → `OGBench PointMaze` → publication figures.
-
-### Option B — Local Setup & Verification (Automated Test Suite + 34 Lean 4 Theorems)
+### Option B — Local Verification, Lean 4 Build & Figure Regeneration
 
 ```bash
 # 1. Install package & compile the C++20 + OpenMP native engine
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -e ".[colab,dev]"
+pip install -e ".[dev]"
 python native/build_native.py --force
 
-# 2. Check environment, lint, types, and full Python test suite
+# 2. Static checks & full automated test suite (CPU-safe)
 hoj doctor
 ruff check src tests native paper
 mypy src
-pytest -v
+CUDA_VISIBLE_DEVICES="" pytest -v
 
-# 3. Verify all 34 machine-checked Lean 4 theorems (optional; requires elan/lake)
+# 3. Verify all 34 machine-checked Lean 4 theorems (requires elan/lake)
 cd lean && lake exe cache get && lake build && cd ..
 
-# 4. Run the YAML-driven 7-stage pipeline (smoke | dev | paper)
-hoj pipeline --config configs/smoke.yaml --out-dir results/smoke
+# 4. Regenerate all 6 publication PDF/PNG figures from archived results/paper_summary.json
+python paper/generate_figures.py --summary results/paper_summary.json --out-dir results/figures
 
-# 5. Run individual diagnostics (OGBench PointMaze, FocusedSAT, GP plasticity, figures)
-hoj ogbench --size all --count 32
-hoj sat --variables 64 --formulas 30 --flips 3000
-hoj evolve --mode gp --scenes-per-family 4 --population 8 --generations 4
-python paper/generate_figures.py
+# 5. Run the YAML-driven 7-stage pipeline (smoke | dev | paper)
+hoj pipeline --config configs/smoke.yaml --out-dir results/smoke
 ```
 
 ---
 
-## Reading Guide
+## Documentation Map
 
-Pick the document that matches what you're looking for:
-
-| If you want... | Open |
+| Artifact / Document | Scope |
 | :--- | :--- |
-| **Plain-English intuition + full math proofs** | [`docs/MATHEMATICAL_MODEL.md`](docs/MATHEMATICAL_MODEL.md) |
-| **How this compares to 2025–2026 papers (`EqM`, `CEqM`, `EMS`, `SHAPE`, `MAPF`, `CRAM`)** | [`docs/RELATED_WORK.md`](docs/RELATED_WORK.md) |
-| **Exact claims, stop/pivot gates (`G1`–`G6`), and forbidden overclaims** | [`paper/CLAIM_AUDIT.md`](paper/CLAIM_AUDIT.md) |
-| **System architecture, tensor shapes, and C++20 ABI contracts** | [`docs/ARCHITECTURE_SPEC.md`](docs/ARCHITECTURE_SPEC.md) |
-| **Data splits, fairness rules, and leakage-prevention contracts** | [`docs/DATA_AND_EVAL_CONTRACT.md`](docs/DATA_AND_EVAL_CONTRACT.md) |
-| **Full `smoke` / `dev` / `paper` protocol and statistical power analysis** | [`docs/EXPERIMENT_PROTOCOL.md`](docs/EXPERIMENT_PROTOCOL.md) |
+| [`paper/main.pdf`](paper/main.pdf) · [`paper/main.tex`](paper/main.tex) | Complete arXiv `cs.LG` preprint, BibTeX ([`references.bib`](paper/references.bib)), and arXiv source bundle ([`arxiv_source.tar.gz`](paper/arxiv_source.tar.gz)) |
+| [`paper/CLAIM_AUDIT.md`](paper/CLAIM_AUDIT.md) | Locked post-execution epistemic audit (Categories A–E), automated gate disclosures, and full Result Ledger |
+| [`docs/MATHEMATICAL_MODEL.md`](docs/MATHEMATICAL_MODEL.md) | Complete analytical proofs of Theorems 1–5 and Propositions 1–2 with Lean 4 certificate mapping |
+| [`docs/RELATED_WORK.md`](docs/RELATED_WORK.md) | Positioning against 2025–2026 literature (`EqM`, `CEqM`, `EMS`, `PaD`, `SHAPE`, `MAPF`, `MetaDiff`, `MetaDNS`, `METALICA`, `CRAM`) |
+| [`docs/ARCHITECTURE_SPEC.md`](docs/ARCHITECTURE_SPEC.md) | Network tensor contracts, factored 5D attention, CUDA Graph layout, and C++20 ABI specification |
+| [`docs/DATA_AND_EVAL_CONTRACT.md`](docs/DATA_AND_EVAL_CONTRACT.md) | Split separation, `Geometric Twins` invariants, oracle-work ledger, and cloning certification rules |
+| [`docs/EXPERIMENT_PROTOCOL.md`](docs/EXPERIMENT_PROTOCOL.md) | Full `smoke` / `dev` / `paper` protocol and statistical power design |
+| [`results/README.md`](results/README.md) | SHA-256 integrity manifest for archived [`paper_summary.json`](results/paper_summary.json) and all 6 publication figures |
 
 ---
 
@@ -230,13 +179,13 @@ Pick the document that matches what you're looking for:
   author = {Iancu, Andrei-Anton},
   title  = {Hill-or-Jump: Separating Nonlocal Barrier Crossing from Persistent Landscape Reshaping in Learned-Energy Planning},
   year   = {2026},
-  note   = {Research codebase and formal benchmark suite at \url{https://github.com/iancuuandrei/hill-or-jump}}
+  note   = {Preprint, Lean 4 proofs, and reproducible benchmark suite at \url{https://github.com/iancuuandrei/hill-or-jump}}
 }
 ```
 
 ## Disclosure of AI Assistance
 
-Large language models and agentic coding assistants (**Gemini 4 Neon**, **Claude Opus 5.6**, and **GPT-6.3-Astra**) were used extensively throughout this project under the author's direct supervision across mathematical derivation checking, adversarial code and literature auditing, C++20/PyTorch optimization, test engineering, and documentation. The author directed all research decisions, audited every proof, test, and benchmark, and takes full responsibility for the entire repository.
+Large language models and agentic coding assistants (**Gemini 4 Neon**, **Claude Opus 5.6**, and **GPT-6.3-Astra**) were used extensively throughout this project under the author's direct supervision across mathematical proof checking and Lean 4 formalization, adversarial code and literature auditing, C++20/CUDA-Graph optimization, test engineering, and manuscript drafting. The author directed all research decisions, audited every proof, test, and archived result, and takes full responsibility for the accuracy and integrity of the repository and paper.
 
 ## License
 

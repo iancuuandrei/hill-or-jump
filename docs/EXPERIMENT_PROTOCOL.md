@@ -1,6 +1,6 @@
 # Experimental Protocol — `hill-or-jump`
 
-> **TL;DR:** Complete execution protocol for `configs/smoke.yaml`, `configs/dev.yaml`, and `configs/paper.yaml` — covering dataset splits, Gate G2 qualification, matched-budget 11-arm comparisons, the 5-branch Crucial Cloning Test, CMA-ES / GP evolution, `OGBench PointMaze`, and Holm–Bonferroni statistical inference. For a quick overview, see [`README.md`](../README.md).
+> **Scope:** Complete experimental specification for `configs/smoke.yaml`, `configs/dev.yaml`, and `configs/paper.yaml` — covering dataset splits, Gate G2 qualification, matched-budget 13-arm comparisons, the 8-branch Crucial Cloning Test, Haar $O(16)$ invariance auditing, `OGBench PointMaze`, and root-clustered Holm–Bonferroni inference. For locked confirmatory outcomes, see [`paper/main.pdf`](../paper/main.pdf), [`paper/CLAIM_AUDIT.md`](../paper/CLAIM_AUDIT.md), and [`README.md`](../README.md).
 
 **Primary scientific question:** Can an inference-time controller learn nonlocal barrier geometry and use persistent, selective energy modifications to solve problems that equally expensive memoryless search cannot?
 

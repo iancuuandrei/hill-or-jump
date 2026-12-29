@@ -150,22 +150,27 @@ def generate_fig2_benchmark_bars(data: dict[str, Any], out_dir: Path) -> None:
 
     x = np.arange(len(arms))
     w = 0.38
-    fig, ax = plt.subplots(figsize=(12.2, 4.5), constrained_layout=True)
+    fig, ax = plt.subplots(figsize=(12.4, 4.5), constrained_layout=True)
     yerr = std_eqm if any(s > 0 for s in std_eqm) else None
-    b1 = ax.bar(x - w / 2, sr_eqm, width=w, yerr=yerr, capsize=3, color="#1f77b4", label="Learned EqM (seed mean ± std)")
+    b1 = ax.bar(x - w / 2, sr_eqm, width=w, yerr=yerr, capsize=3, color="#1f77b4", label="Learned EqM (3-seed mean ± SD)")
     b2 = ax.bar(x + w / 2, sr_ana, width=w, color="#ff7f0e", label="Analytic Compact-Support Control")
-    for bars in (b1, b2):
-        for rect in bars:
-            h = rect.get_height()
-            if h > 0:
-                ax.text(rect.get_x() + rect.get_width() / 2, h + 1.5, f"{h:.0f}%", ha="center", va="bottom", fontsize=6.5)
+    for idx, rect in enumerate(b1):
+        h = rect.get_height()
+        err_pad = std_eqm[idx] if yerr is not None else 0.0
+        if h > 0:
+            ax.text(rect.get_x() + rect.get_width() / 2, h + err_pad + 1.4, f"{h:.1f}%", ha="center", va="bottom", fontsize=6.5, fontweight="bold", color="#103f66")
+    for rect in b2:
+        h = rect.get_height()
+        if h > 0:
+            ax.text(rect.get_x() + rect.get_width() / 2, h + 1.4, f"{h:.1f}%", ha="center", va="bottom", fontsize=6.3, color="#9e4d00")
     ax.set_xticks(x)
     ax.set_xticklabels([a.replace("_", "\n") for a in arms], fontsize=7.5)
     ax.set_ylabel("Verified Solve Rate (%)")
-    ax.set_ylim(0, 114)
+    top_y = max([sr_eqm[i] + (std_eqm[i] if yerr is not None else 0.0) for i in range(len(arms))] + sr_ana + [40.0])
+    ax.set_ylim(0, min(112.0, top_y * 1.24))
     preset = data.get("preset", "smoke")
-    ax.set_title(f"Matched Oracle-Work Verification ({preset}, device={data.get('device', 'cpu')})")
-    ax.legend(frameon=False)
+    ax.set_title(f"Matched Oracle-Work Verification ({preset}, 256 calls, device={data.get('device', 'cpu')})")
+    ax.legend(frameon=False, loc="upper left")
     ax.grid(axis="y", alpha=0.25)
 
     _save_fig(fig, out_dir, "fig2_smoke_benchmark")
@@ -271,9 +276,13 @@ def generate_fig4_anytime_and_families(data: dict[str, Any], out_dir: Path) -> N
         ax.set_title(f"Anytime Solve Rate vs. Oracle Work ({eng_k})")
         ax.set_xlabel("Oracle Work Budget (E + G + 2·HVP)")
         ax.set_ylabel("Verified Solve Rate (%)")
-        ax.set_ylim(-2, 105)
+        max_at = max(
+            (100.0 * float(v) for arm in key_arms for v in bm[arm]["solve_at_work"].values()),
+            default=60.0,
+        )
+        ax.set_ylim(-2, min(105.0, max(62.0, max_at * 1.25)))
         if key_arms:
-            ax.legend(frameon=False, fontsize=7.5, loc="lower right")
+            ax.legend(frameon=False, fontsize=7.5, loc="upper left")
         ax.grid(alpha=0.25)
 
         # Right: Per-family heatmap
@@ -320,14 +329,22 @@ def generate_fig5_crucial_cloning(data: dict[str, Any], out_dir: Path) -> None:
         brs = list(br_stats.keys())
         x = np.arange(len(brs))
         w = 0.36
-        ax.bar(x - w / 2, [100.0 * float(br_stats[b]["solve_rate"]) for b in brs], width=w, color="#2ca02c", label="Post-crossing Solve (%)")
-        ax.bar(x + w / 2, [100.0 * float(br_stats[b]["return_rate"]) for b in brs], width=w, color="#d62728", alpha=0.8, label="Return to Origin Basin (%)")
+        sr_vals = [100.0 * float(br_stats[b]["solve_rate"]) for b in brs]
+        ret_vals = [100.0 * float(br_stats[b]["return_rate"]) for b in brs]
+        b_s = ax.bar(x - w / 2, sr_vals, width=w, color="#2ca02c", label="Post-crossing Solve (%)")
+        b_r = ax.bar(x + w / 2, ret_vals, width=w, color="#d62728", alpha=0.82, label="Return to Origin Basin (%)")
+        for bars, col in ((b_s, "#165c16"), (b_r, "#8c1515")):
+            for rect in bars:
+                h = rect.get_height()
+                if h > 0:
+                    ax.text(rect.get_x() + rect.get_width() / 2, h + 0.5, f"{h:.1f}%", ha="center", va="bottom", fontsize=6.5, color=col)
         ax.set_xticks(x)
         ax.set_xticklabels([b.replace("_", "\n") for b in brs], fontsize=8)
         ax.set_ylabel("Percentage (%)")
-        ax.set_ylim(0, 108)
+        top_c = max(sr_vals + ret_vals + [20.0])
+        ax.set_ylim(0, min(108.0, top_c * 1.38))
         ax.set_title(f"8-Branch Cloning — return_eligible ONLY ({eng_k}, n={n_el})")
-        ax.legend(frameon=False, fontsize=8)
+        ax.legend(frameon=False, fontsize=8, loc="upper right")
         ax.grid(axis="y", alpha=0.25)
 
         _plot_forest(axes[row_i, 1], contrasts, f"Paired Cloning Contrasts — return_eligible ({eng_k})")
@@ -350,8 +367,11 @@ def generate_fig6_h2_contrasts(data: dict[str, Any], out_dir: Path) -> None:
 
 
 def main() -> None:
+    default_summary = REPO_ROOT / "results" / "paper_summary.json"
+    if not default_summary.exists():
+        default_summary = REPO_ROOT / "results" / "smoke_summary.json"
     parser = argparse.ArgumentParser(description="Generate Hill-or-Jump publication figures.")
-    parser.add_argument("--summary", type=Path, default=REPO_ROOT / "results" / "smoke_summary.json")
+    parser.add_argument("--summary", type=Path, default=default_summary)
     parser.add_argument("--out-dir", type=Path, default=FIG_DIR)
     args = parser.parse_args()
 

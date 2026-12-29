@@ -1,6 +1,6 @@
 # Data, Compute & Evaluation Contract — `hill-or-jump`
 
-> **TL;DR:** Fail-closed data split, collision-verification, budget-fairness, and anti-leakage rules governing every experiment in `hill-or-jump`. SHA-256 checksums verify artifact integrity; the preregistration log documents test-split access.
+> **Scope:** Fail-closed data split, collision-verification, budget-fairness, and integrity rules governing `hill-or-jump` (design contract frozen prior to confirmatory execution; for the exact implemented `configs/paper.yaml` splits, 8-branch cloning, and post-execution gate outcomes, see [`paper/CLAIM_AUDIT.md`](../paper/CLAIM_AUDIT.md) and [`paper/main.pdf`](../paper/main.pdf)). SHA-256 checksums verify artifact integrity; chronological/root splits document separation.
 
 ## 1. Problem and validity
 - State: `z ∈ R^(W×2)`, free waypoints, fixed endpoints, linear interpolation. Primary `W = 8`; scaling `W = 32`.

@@ -329,7 +329,7 @@ If $E_\theta\in C^2$ (SiLU/GELU/softplus, not ReLU), $F_\theta=-\nabla E_\theta$
 
 ### Proposition 4.2 (What the EqM term learns — citing EqM appendix & CEqM `2611.36846`)
 
-Parts (1)–(3) recap and formalize results established in the EqM appendix (`arXiv:2510.02300`, posterior-mean form and $f^*(y_i)=0$) and Conservative Equilibrium Matching (`CEqM`, `arXiv:2611.36846`, Sec. IV, non-integrability and irreducible Helmholtz residual) in our trajectory-planning notation:
+Parts (1)–(3) recap and formalize results established in the EqM appendix (`arXiv:2510.02300`, posterior-mean form and $f^*(y_i)=0$) and Conformal Equilibrium Matching (`CEqM`, Querol, Hayashi & Nagahara, `arXiv:2611.36846`, Sec. IV, non-integrability and irreducible Helmholtz residual) in our trajectory-planning notation:
 
 1. The target equals $\lambda(y_\gamma-y)$ identically. So the population-optimal unconstrained field is $f^*(z)=\lambda (z-\mathcal D(z))$ with $\mathcal D(z)=\mathbb E[y\mid y_\gamma=z]$, a noise-blind denoiser.
 2. $f^*$ is a gradient for one datum, but generally **not** for several: averaging over $\gamma$ with $z$-dependent weights breaks symmetry.
